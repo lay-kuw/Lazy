@@ -87,6 +87,7 @@ pub struct Ui {
     pub symbol: String,
     /// Removed in 0.1 (tabs are always flat); still accepted so old configs load.
     #[serde(default, skip_serializing)]
+    #[allow(dead_code)]
     pub tab_style: Option<toml::Value>,
 }
 
