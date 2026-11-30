@@ -1,0 +1,100 @@
+# ✿ lazy config
+#
+# Everything here is optional — delete what you don't change.
+# Location: ~/.config/lazy/config.toml (or $XDG_CONFIG_HOME/lazy/config.toml)
+# Check it with: lazy config check
+
+[general]
+# Shell for new panes. Empty means $SHELL.
+shell = ""
+# single | vertical | horizontal | main-stack | <a layout defined below>
+default_layout = "single"
+# Lines of history kept per pane.
+scrollback = 10000
+# Click to focus, drag borders to resize, wheel to scroll, drag to select.
+mouse = true
+# Copy the selection to the clipboard (via OSC 52) when the mouse is released.
+copy_on_select = true
+
+[theme]
+# sakura | lavender | mint | peach | mono
+name = "sakura"
+
+# Override any color of the theme: "#rrggbb", "default", a name like "magenta", or 0-255.
+[theme.colors]
+# accent = "#f5a9c9"
+# border_active = "#f5a9c9"
+# border_inactive = "#5c5266"
+# tab_active_fg = "#2a2230"
+# tab_active_bg = "#f5a9c9"
+# tab_inactive_fg = "#b7abc2"
+# tab_inactive_bg = "default"
+# status_fg = "#d9cfe0"
+# status_bg = "default"
+# menu_fg = "#f4ecf7"
+# menu_bg = "#2a2230"
+# selected_fg = "#2a2230"
+# selected_bg = "#f5a9c9"
+# foreground, background, muted, accent2, accent3, warning are available too.
+
+[ui]
+# nerd (needs a Nerd Font) | unicode | ascii
+icons = "unicode"
+# rounded | single | bold | double | ascii
+border = "rounded"
+# Frame each pane with a small title when a tab has more than one pane.
+# false: thin separator lines only (more room for your work).
+pane_frames = true
+# Show the ✿ logo in the status bar and menus.
+logo = true
+# auto | always | never — 24-bit colors. "auto" checks $COLORTERM.
+truecolor = "auto"
+# After pressing the prefix, show a little popup with every key you can press.
+hints_popup = true
+
+[status_bar]
+show = true
+# top | bottom
+position = "bottom"
+# Modules: logo, session, tabs, mode, hints, host, user, time, date, ssh, pane, text,
+# or "text:anything you like".
+left = ["logo", "session", "tabs"]
+center = []
+right = ["mode", "hints", "host", "time"]
+# Text between modules. Empty: a thin bar.
+separator = ""
+# strftime format for the time module.
+time_format = "%H:%M"
+# Shown by the "text" module.
+text = ""
+
+[keys]
+# prefix: press the prefix, then a key (a popup shows the choices).
+# direct: shortcuts like Alt+t work right away, no prefix.
+style = "prefix"
+prefix = "Ctrl+a"
+
+# Change or add keys pressed after the prefix. Use "none" to unbind.
+# Actions: new-pane, split-right, split-down, close-pane, focus-left/right/up/down,
+# focus-next, resize-left/right/up/down, resize-mode, zoom, new-tab, close-tab,
+# next-tab, prev-tab, go-to-tab-1..9, rename-tab, rename-session, scroll-mode,
+# sessions, detach, kill-session, help, send-prefix, reload-config
+[keys.prefix_bindings]
+# "v" = "split-right"
+# "s" = "split-down"
+
+# Same, for style = "direct".
+[keys.direct_bindings]
+# "Alt+Enter" = "new-pane"
+
+# Your own layouts. split = "vertical" puts panes side by side (│),
+# "horizontal" stacks them (─). Panes can hold a command to type on start.
+#
+# [[layouts]]
+# name = "dev"
+# split = "vertical"
+# ratio = 0.6
+# panes = [
+#   { },
+#   { split = "horizontal", panes = [ { command = "git status" }, { command = "htop" } ] },
+# ]

@@ -1,0 +1,30 @@
+[package]
+name = "lazy-mux"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Minimal. Lightweight. Intuitive. Kawaii. A terminal multiplexer."
+repository = "https://github.com/lay-kuw/Lazy"
+readme = "README.md"
+keywords = ["terminal", "multiplexer", "tui", "pty", "tmux"]
+categories = ["command-line-utilities"]
+
+[[bin]]
+name = "lazy"
+path = "src/main.rs"
+
+[dependencies]
+alacritty_terminal = "0.26"
+crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "serde"] }
+lexopt = "0.3"
+libc = "0.2"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+unicode-width = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

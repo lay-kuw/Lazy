@@ -1,0 +1,224 @@
+# ✿ lazy
+
+**Minimal. Lightweight. Intuitive. Kawaii.**
+
+lazy is a small terminal multiplexer written in Rust. It keeps your shells
+running when you disconnect, splits your terminal into tabs and panes, and
+shows you which keys you can press, so you don't need a cheat sheet.
+
+```
+╭─ 1 zsh · ~/project ─────────────────────╮╭─ 2 vim · main.rs ────────────────────╮
+│ ~/project ❯ cargo test                  ││ fn main() {                          │
+│ test result: ok. 35 passed              ││     println!("hi ✿");                │
+│                                         ││ }                                    │
+╰─────────────────────────────────────────╯╰──────────────────────────────────────╯
+ ✿  ❀ work   1 zsh   2 logs                              Ctrl+a menu  ⌂ dev  ◷ 12:34
+```
+
+- **A menu that guides you.** Run `lazy` to get a menu where you can create,
+  attach, rename and end sessions with the arrow keys.
+- **A layout picker.** Choose Single, Vertical, Horizontal or Main + Stack
+  from small previews when you create a session.
+- **Keys on screen.** Press `Ctrl+a` and a small popup lists every key you can
+  press next. If you'd rather not use a prefix, switch to direct shortcuts
+  (`Alt+t`, `Alt+←`, …).
+- **Made for SSH.** Sessions live in a background server, so they survive
+  detaching and dropped connections. You can opt in to showing the menu when
+  you log in over SSH.
+- **A pastel look by default.** Five built-in themes, Nerd Font, Unicode or
+  ASCII icons, and five border styles.
+- **One small static binary** (about 1.6 MB on Linux). It needs no runtime, no
+  tmux and no Rust toolchain.
+
+## Install
+
+```sh
+git clone https://github.com/lay-kuw/Lazy.git lazy
+cd lazy
+./install.sh
+```
+
+The installer:
+
+1. detects your OS and CPU (Linux / macOS, x86_64 / ARM64)
+2. downloads the matching prebuilt binary from GitHub Releases
+3. checks its SHA-256 checksum
+4. installs it to `~/.local/bin/lazy` without sudo
+
+It only changes your shell config if you say yes, for example to add
+`~/.local/bin` to your `PATH`.
+
+| Option | Meaning |
+|---|---|
+| `--prefix DIR` | install somewhere else |
+| `--version 0.1.0` / `--latest` | pick a release |
+| `--from-source` | build with `cargo` instead (for development) |
+| `--yes` | don't ask questions |
+
+To uninstall, run `./uninstall.sh`. It removes the binary and asks before
+removing your config or the autostart snippet.
+
+## Use
+
+```sh
+lazy                 # open the startup menu
+lazy work            # attach to "work", creating it if needed
+lazy new dev -l main-stack -c ~/src/dev
+lazy ls              # list sessions
+lazy rename dev api
+lazy kill api        # end a session (--all for every session)
+lazy config          # settings screen (theme, icons, keys, layout, SSH)
+lazy --help
+```
+
+### The startup menu
+
+```
+╭────────────────────────────────────────────────────────╮
+│                     ✿  l a z y  ✿                      │
+│       Minimal · Lightweight · Intuitive · Kawaii       │
+│                                                        │
+│     ✚  Create new session                          n   │
+│   ▸ ⇢  Attach to existing session  (2)             a   │
+│     ☰  Manage sessions                             m   │
+│     ⚙  Settings                                    s   │
+│     ⏻  Exit                                        q   │
+│                                                        │
+│  Sessions ──────────────────────────────────────────   │
+│     ● work                attached  2026-11-30 09:12   │
+│     ○ server              detached  2026-11-29 22:40   │
+╰────────────────────────────────────────────────────────╯
+  ↑↓ move   ⏎ select   n new   a attach   s settings   q quit
+```
+
+The bottom line always lists the keys that work on the current screen.
+Destructive actions, such as ending a session, ask for confirmation first.
+
+### Inside a session
+
+Press the **prefix** (`Ctrl+a`), then one of these keys:
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| `\|` | split → | `t` | new tab |
+| `-` | split ↓ | `n` / `p` | next / previous tab |
+| `Enter` | new pane (picks the direction) | `1`–`9` | go to tab |
+| `x` | close pane | `,` | rename tab |
+| `←↓↑→` / `hjkl` | move focus | `w` | close tab |
+| `z` | zoom / restore | `[` | scroll & copy mode |
+| `r` | resize mode | `s` | switch session |
+| `d` | detach | `$` | rename session |
+| `?` | all keys | `q` | end session |
+
+`Ctrl+a Ctrl+a` sends a literal `Ctrl+a`.
+
+With `keys.style = "direct"`, these work without a prefix: `Alt+n` (new pane),
+`Alt+|` / `Alt+-` (split), `Alt+←↓↑→` (focus), `Alt+Shift+←↓↑→` (resize),
+`Alt+z`, `Alt+t`, `Alt+,` / `Alt+.` (tabs), `Alt+1..9`, `Alt+u` (scroll),
+`Alt+s`, `Alt+d`, and `Alt+?`.
+
+**Mouse:** click to focus a pane or tab, drag a border to resize, drag to
+select and copy (through OSC 52), double-click to select a word, and scroll the
+wheel to go back through history. Hold Shift to select inside apps that use
+the mouse.
+
+**Scroll / copy mode** (`Ctrl+a [`): `↑↓`/`jk`, `PgUp`/`PgDn`, `g`/`G`,
+`v` to select, `V` to select lines, `y` to copy, `q` to leave.
+
+## SSH autostart (opt-in)
+
+When this is on, the lazy menu appears when you log in over SSH:
+
+1. `ssh my-server` shows the lazy menu.
+2. Create a new session (pick a layout) or attach to an existing one.
+3. Work, then disconnect. The session keeps running.
+4. Log in again and attach to the same session.
+
+To turn it on, go to `lazy config` → **SSH autostart**. lazy adds a marked
+snippet to your rc file after you confirm. You can also add it yourself:
+
+```sh
+lazy shell-init zsh >> ~/.zshrc     # or bash >> ~/.bashrc, fish >> ~/.config/fish/config.fish
+```
+
+The snippet only runs when the shell is interactive, `$SSH_TTY` is set, stdin
+and stdout are terminals, and you aren't already inside lazy. Because of that,
+`scp`, `sftp`, `rsync` and `ssh host command` are not affected. To skip it for
+one login, choose **Continue without lazy** or set `LAZY_NO_AUTOSTART=1`. It
+needs no change to the SSH server.
+
+## Configuration
+
+The config file lives at `~/.config/lazy/config.toml`, or under
+`$XDG_CONFIG_HOME` if that is set. Every setting is optional. Without a file,
+lazy uses the built-in defaults.
+
+```sh
+lazy config default   # print the fully documented default config
+lazy config edit      # open it in $EDITOR (creates it the first time)
+lazy config check     # validate, with friendly errors
+```
+
+```toml
+[theme]
+name = "sakura"            # sakura | lavender | mint | peach | mono
+[theme.colors]
+accent = "#f5a9c9"         # override any color
+
+[ui]
+icons = "unicode"          # nerd | unicode | ascii
+border = "rounded"         # rounded | single | bold | double | ascii
+pane_frames = true
+
+[status_bar]
+position = "bottom"
+left = ["logo", "session", "tabs"]
+right = ["mode", "hints", "host", "time"]   # also: user, date, ssh, pane, text, "text:…"
+
+[keys]
+style = "prefix"           # prefix | direct
+prefix = "Ctrl+a"
+[keys.prefix_bindings]
+"v" = "split-right"
+
+# A layout of your own. "vertical" puts panes side by side.
+[[layouts]]
+name = "dev"
+split = "vertical"
+ratio = 0.6
+panes = [ {}, { split = "horizontal", panes = [ { command = "git status" }, {} ] } ]
+```
+
+Errors point at the problem and suggest a fix:
+
+```
+lazy: there's a problem in ~/.config/lazy/config.toml ✿
+
+  [theme] name = 'sakra' is not a theme (did you mean 'sakura'?) (available: sakura, lavender, mint, peach, mono)
+```
+
+## How it works
+
+```
+ lazy (client) ──Unix socket──▶ session server (one per session, setsid'd)
+  raw terminal                    ├─ PTY + shell per pane
+  input → events                  ├─ alacritty_terminal emulation per pane
+  ANSI diff ◀──────────────────── └─ composes panes, bars and popups, sends diffs
+```
+
+- Each session's socket lives in `$XDG_RUNTIME_DIR/lazy/`, or in
+  `/tmp/lazy-<uid>/` with mode `0700`. The server also checks that the peer's
+  uid matches before it accepts a connection.
+- Panes get `TERM=xterm-256color`, `LAZY=1` and `LAZY_SESSION=<name>`. Running
+  `lazy` inside lazy refuses to nest.
+- Logs are written to `~/.local/state/lazy/<session>.log`.
+
+## Building
+
+```sh
+cargo build --release
+cargo test
+```
+
+Release binaries are built by GitHub Actions when a `v*` tag is pushed. The
+Linux builds are static (musl).

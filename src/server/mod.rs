@@ -1,0 +1,1141 @@
+//! The session server: owns the panes, survives detaching and lost SSH
+//! connections, and renders a composed screen for every attached client.
+
+mod draw;
+mod input;
+pub mod pane;
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::Child;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::Event as TermEvent;
+use alacritty_terminal::grid::Scroll;
+
+use crate::cli::ServerArgs;
+use crate::config::{Config, Resolved};
+use crate::ipc::{self, AttachInfo, ClientMsg, Request, Response, ServerMsg, SessionInfo};
+use crate::keys::Action;
+use crate::layout::{Axis, Dir, LayoutDef, LeafSpec, Node, PaneId, neighbour};
+use crate::render::{Frame, Rect, Writer};
+use crate::{paths, session, sys};
+
+use pane::{Pane, Spawn};
+
+pub type ClientId = u32;
+
+pub enum Ev {
+    Pty(PaneId, Vec<u8>),
+    PtyClosed(PaneId),
+    Control(Request, UnixStream),
+    Attach(ClientId, AttachInfo, UnixStream),
+    Client(ClientId, ClientMsg),
+    ClientGone(ClientId),
+}
+
+struct Client {
+    id: ClientId,
+    tx: SyncSender<ServerMsg>,
+    cols: u16,
+    rows: u16,
+    writer: Writer,
+    prev: Option<Frame>,
+}
+
+pub struct Tab {
+    pub name: String,
+    pub custom_name: bool,
+    pub root: Node,
+    pub active: PaneId,
+    pub zoomed: bool,
+    /// Most recently focused first.
+    pub recent: Vec<PaneId>,
+    pub activity: bool,
+}
+
+impl Tab {
+    fn focus(&mut self, id: PaneId) {
+        self.active = id;
+        self.recent.retain(|p| *p != id);
+        self.recent.insert(0, id);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PromptKind {
+    RenameTab,
+    RenameSession,
+    NewSession,
+}
+
+#[derive(Clone, Debug)]
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub title: String,
+    pub input: String,
+    /// Cursor position in chars.
+    pub cursor: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfirmKind {
+    KillSession,
+    CloseTab,
+    ClosePane(PaneId),
+}
+
+#[derive(Clone, Debug)]
+pub struct Confirm {
+    pub kind: ConfirmKind,
+    pub message: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Picker {
+    pub sessions: Vec<SessionInfo>,
+    /// 0 = "new session", 1.. = sessions
+    pub selected: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum Mode {
+    Normal,
+    Prefix,
+    Resize,
+    Scroll,
+    Prompt(Prompt),
+    Confirm(Confirm),
+    Picker(Picker),
+    Help { scroll: u16 },
+}
+
+/// Mouse drag in progress.
+#[derive(Clone, Debug)]
+enum Drag {
+    Select(PaneId),
+    Divider(crate::layout::Divider),
+}
+
+pub struct Server {
+    name: String,
+    cfg: Config,
+    res: Resolved,
+    cwd: PathBuf,
+    sock: PathBuf,
+    tx: SyncSender<Ev>,
+
+    panes: HashMap<PaneId, Pane>,
+    next_pane: PaneId,
+    tabs: Vec<Tab>,
+    active_tab: usize,
+    last_tab: usize,
+
+    clients: Vec<Client>,
+    cols: u16,
+    rows: u16,
+    ssh: bool,
+
+    mode: Mode,
+    /// Client that opened the current popup (for "switch session").
+    mode_client: Option<ClientId>,
+    toast: Option<(String, Instant)>,
+    drag: Option<Drag>,
+    last_click: Option<(Instant, u16, u16, u8)>,
+    /// Screen regions of tabs in the status bar: (x0, x1, tab index).
+    tab_hits: Vec<(u16, u16, usize)>,
+
+    created: u64,
+    last_attached: u64,
+    host: String,
+    user: String,
+    zombies: Vec<Child>,
+    dirty: bool,
+    quit: bool,
+    last_minute: u64,
+}
+
+static NEXT_CLIENT: AtomicU32 = AtomicU32::new(1);
+
+pub fn run(args: ServerArgs) {
+    let _ = fs::create_dir_all(paths::state_dir());
+    let log = fs::OpenOptions::new().create(true).append(true).open(paths::log_file(&args.name)).ok();
+    sys::daemonize_stdio(log.as_ref());
+    sys::ignore_signal(libc::SIGHUP);
+    sys::ignore_signal(libc::SIGPIPE);
+    eprintln!("[{}] lazy {} server '{}' starting", sys::strftime(sys::now(), "%F %T"), crate::VERSION, args.name);
+
+    if let Err(e) = serve(args) {
+        eprintln!("server error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn serve(args: ServerArgs) -> Result<(), String> {
+    let sock = paths::socket_path(&args.name).map_err(|e| e.to_string())?;
+    if UnixStream::connect(&sock).is_ok() {
+        return Err(format!("session '{}' is already running", args.name));
+    }
+    let _ = fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
+    let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
+
+    let (tx, rx) = mpsc::sync_channel::<Ev>(1024);
+    {
+        let tx = tx.clone();
+        std::thread::Builder::new()
+            .name("accept".into())
+            .spawn(move || accept_loop(listener, tx))
+            .map_err(|e| e.to_string())?;
+    }
+
+    let cfg = Config::load().unwrap_or_else(|e| {
+        eprintln!("config error, using defaults:\n{e}");
+        Config::default()
+    });
+    let res = cfg.resolved();
+    let mut srv = Server {
+        name: args.name.clone(),
+        res,
+        cwd: args.cwd.clone(),
+        sock,
+        tx,
+        panes: HashMap::new(),
+        next_pane: 1,
+        tabs: Vec::new(),
+        active_tab: 0,
+        last_tab: 0,
+        clients: Vec::new(),
+        cols: args.cols.max(10),
+        rows: args.rows.max(4),
+        ssh: false,
+        mode: Mode::Normal,
+        mode_client: None,
+        toast: None,
+        drag: None,
+        last_click: None,
+        tab_hits: Vec::new(),
+        created: sys::now(),
+        last_attached: 0,
+        host: sys::hostname(),
+        user: sys::username(),
+        zombies: Vec::new(),
+        dirty: true,
+        quit: false,
+        last_minute: 0,
+        cfg,
+    };
+
+    let layout = srv.cfg.find_layout(&args.layout).unwrap_or_else(|| crate::layout::builtin("single").unwrap());
+    srv.new_tab_with_layout(&layout, None)?;
+
+    srv.main_loop(rx);
+
+    srv.shutdown();
+    Ok(())
+}
+
+fn accept_loop(listener: UnixListener, tx: SyncSender<Ev>) {
+    let me = sys::uid();
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        // Only our own user may talk to this session.
+        if sys::peer_uid(&stream) != Some(me) {
+            continue;
+        }
+        let tx = tx.clone();
+        let _ = std::thread::Builder::new().name("conn".into()).spawn(move || connection(stream, tx));
+    }
+}
+
+fn connection(mut s: UnixStream, tx: SyncSender<Ev>) {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let Ok(req) = ipc::recv::<Request>(&mut s) else { return };
+    match req {
+        Request::Attach(info) => {
+            let _ = s.set_read_timeout(None);
+            let id = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
+            let Ok(w) = s.try_clone() else { return };
+            if tx.send(Ev::Attach(id, info, w)).is_err() {
+                return;
+            }
+            loop {
+                match ipc::recv::<ClientMsg>(&mut s) {
+                    Ok(m) => {
+                        if tx.send(Ev::Client(id, m)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => {
+                        let _ = tx.send(Ev::ClientGone(id));
+                        return;
+                    }
+                }
+            }
+        }
+        other => {
+            let _ = tx.send(Ev::Control(other, s));
+        }
+    }
+}
+
+const FRAME_INTERVAL: Duration = Duration::from_millis(8);
+
+impl Server {
+    fn main_loop(&mut self, rx: Receiver<Ev>) {
+        let mut last_render = Instant::now() - FRAME_INTERVAL;
+        let mut next_tick = Instant::now() + Duration::from_secs(1);
+        while !self.quit {
+            let now = Instant::now();
+            let mut wait = next_tick.saturating_duration_since(now);
+            if self.dirty {
+                wait = wait.min((last_render + FRAME_INTERVAL).saturating_duration_since(now));
+            }
+            match rx.recv_timeout(wait) {
+                Ok(ev) => {
+                    self.handle(ev);
+                    // Drain whatever else is queued, within a small budget.
+                    let start = Instant::now();
+                    while start.elapsed() < Duration::from_millis(12) {
+                        match rx.try_recv() {
+                            Ok(ev) => self.handle(ev),
+                            Err(_) => break,
+                        }
+                        if self.quit {
+                            break;
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let now = Instant::now();
+            if now >= next_tick {
+                self.tick();
+                next_tick = now + Duration::from_secs(1);
+            }
+            if self.dirty && now >= last_render + FRAME_INTERVAL {
+                self.render();
+                last_render = now;
+            }
+        }
+    }
+
+    fn handle(&mut self, ev: Ev) {
+        match ev {
+            Ev::Pty(id, data) => self.on_pty(id, &data),
+            Ev::PtyClosed(id) => self.remove_pane(id),
+            Ev::Control(req, stream) => self.on_control(req, stream),
+            Ev::Attach(id, info, stream) => self.on_attach(id, info, stream),
+            Ev::Client(id, ClientMsg::Event(e)) => input::handle(self, id, e),
+            Ev::ClientGone(id) => {
+                self.clients.retain(|c| c.id != id);
+                if self.mode_client == Some(id) {
+                    self.mode = Mode::Normal;
+                    self.mode_client = None;
+                }
+                // Follow the size of whoever is still here.
+                if let Some(c) = self.clients.last() {
+                    let (c, r) = (c.cols, c.rows);
+                    self.resize(c, r);
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    // ───────────────────────────── clients ─────────────────────────────
+
+    fn on_attach(&mut self, id: ClientId, info: AttachInfo, stream: UnixStream) {
+        let (tx, rx) = mpsc::sync_channel::<ServerMsg>(512);
+        let mut w = stream;
+        let _ = std::thread::Builder::new().name(format!("client-{id}")).spawn(move || {
+            while let Ok(m) = rx.recv() {
+                let last =
+                    matches!(m, ServerMsg::Detached | ServerMsg::Exited | ServerMsg::Switch(_) | ServerMsg::Error(_));
+                if ipc::send(&mut w, &m).is_err() || last {
+                    let _ = w.shutdown(std::net::Shutdown::Both);
+                    break;
+                }
+            }
+        });
+        if info.version != ipc::PROTOCOL_VERSION {
+            let _ = tx.try_send(ServerMsg::Error(format!(
+                "this session runs a different lazy version (protocol {} vs {}); end it with 'lazy kill {}'",
+                ipc::PROTOCOL_VERSION,
+                info.version,
+                self.name
+            )));
+            return;
+        }
+        self.clients.push(Client {
+            id,
+            tx,
+            cols: info.cols.max(10),
+            rows: info.rows.max(4),
+            writer: Writer { truecolor: info.truecolor },
+            prev: None,
+        });
+        self.ssh = info.ssh;
+        self.last_attached = sys::now();
+        self.resize(info.cols, info.rows);
+        self.dirty = true;
+    }
+
+    fn send_to(&self, id: ClientId, msg: ServerMsg) {
+        if let Some(c) = self.clients.iter().find(|c| c.id == id) {
+            let _ = c.tx.try_send(msg);
+        }
+    }
+
+    fn broadcast_raw(&mut self, bytes: &[u8]) {
+        for c in &self.clients {
+            let _ = c.tx.try_send(ServerMsg::Output(bytes.to_vec()));
+        }
+    }
+
+    pub fn copy_to_clipboard(&mut self, text: &str) {
+        let seq = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
+        self.broadcast_raw(seq.as_bytes());
+    }
+
+    fn render(&mut self) {
+        self.dirty = false;
+        if self.clients.is_empty() {
+            return;
+        }
+        let frame = self.compose();
+        for c in &mut self.clients {
+            let target = if c.cols == frame.w && c.rows == frame.h {
+                frame.clone()
+            } else {
+                let mut f = Frame::new(c.cols, c.rows);
+                f.blit(&frame);
+                f
+            };
+            let mut out = Vec::with_capacity(16 * 1024);
+            c.writer.diff(c.prev.as_ref(), &target, &mut out);
+            match c.tx.try_send(ServerMsg::Output(out)) {
+                Ok(()) => c.prev = Some(target),
+                // Client is slow: skip this frame and redraw fully later.
+                Err(TrySendError::Full(_)) => {
+                    c.prev = None;
+                    self.dirty = true;
+                }
+                Err(TrySendError::Disconnected(_)) => {}
+            }
+        }
+    }
+
+    // ───────────────────────────── control ─────────────────────────────
+
+    fn info(&self) -> SessionInfo {
+        SessionInfo {
+            name: self.name.clone(),
+            version: ipc::PROTOCOL_VERSION,
+            pid: std::process::id(),
+            clients: self.clients.len() as u32,
+            created: self.created,
+            last_attached: self.last_attached,
+            tabs: self.tabs.len() as u32,
+            panes: self.panes.len() as u32,
+        }
+    }
+
+    fn on_control(&mut self, req: Request, mut s: UnixStream) {
+        let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+        let resp = match req {
+            Request::Info => Response::Info(self.info()),
+            Request::Rename(new) => match self.rename_session(&new) {
+                Ok(()) => Response::Ok,
+                Err(e) => Response::Error(e),
+            },
+            Request::Kill => {
+                let _ = ipc::send(&mut s, &Response::Ok);
+                self.quit = true;
+                return;
+            }
+            Request::Reload => {
+                self.reload_config();
+                Response::Ok
+            }
+            Request::Attach(_) => Response::Error("unexpected attach".into()),
+        };
+        let _ = ipc::send(&mut s, &resp);
+    }
+
+    fn rename_session(&mut self, new: &str) -> Result<(), String> {
+        session::validate_name(new)?;
+        if new == self.name {
+            return Ok(());
+        }
+        let target = paths::socket_path(new).map_err(|e| e.to_string())?;
+        if UnixStream::connect(&target).is_ok() {
+            return Err(format!("a session named '{new}' already exists"));
+        }
+        fs::rename(&self.sock, &target).map_err(|e| format!("rename failed: {e}"))?;
+        let _ = fs::rename(paths::log_file(&self.name), paths::log_file(new));
+        self.sock = target;
+        self.name = new.to_string();
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn reload_config(&mut self) {
+        match Config::load() {
+            Ok(cfg) => {
+                self.res = cfg.resolved();
+                self.cfg = cfg;
+                self.toast("config reloaded ✿");
+            }
+            Err(_) => self.toast("config has errors — run 'lazy config check'"),
+        }
+        self.relayout();
+        for c in &mut self.clients {
+            c.prev = None;
+        }
+        self.dirty = true;
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+        self.dirty = true;
+    }
+
+    fn tick(&mut self) {
+        let mut changed = false;
+        for p in self.panes.values_mut() {
+            changed |= p.refresh_process();
+        }
+        for t in &mut self.tabs {
+            if !t.custom_name {
+                if let Some(p) = self.panes.get(&t.active) {
+                    if t.name != p.process {
+                        t.name = p.process.clone();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        let minute = sys::now() / 60;
+        if minute != self.last_minute {
+            self.last_minute = minute;
+            changed = true;
+        }
+        if let Some((_, at)) = &self.toast {
+            if at.elapsed() > Duration::from_secs(3) {
+                self.toast = None;
+                changed = true;
+            }
+        }
+        self.zombies.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    fn shutdown(&mut self) {
+        for c in &self.clients {
+            let _ = c.tx.try_send(ServerMsg::Exited);
+        }
+        for p in self.panes.values_mut() {
+            p.hangup();
+        }
+        let _ = fs::remove_file(&self.sock);
+        // Give writer threads a moment to flush the goodbye.
+        std::thread::sleep(Duration::from_millis(50));
+        eprintln!("[{}] server '{}' exiting", sys::strftime(sys::now(), "%F %T"), self.name);
+    }
+
+    // ───────────────────────────── geometry ─────────────────────────────
+
+    pub fn status_row(&self) -> Option<u16> {
+        if !self.cfg.status_bar.show || self.rows < 3 {
+            return None;
+        }
+        Some(if self.cfg.status_bar.position == "top" { 0 } else { self.rows - 1 })
+    }
+
+    pub fn main_area(&self) -> Rect {
+        match self.status_row() {
+            Some(0) => Rect::new(0, 1, self.cols, self.rows - 1),
+            Some(_) => Rect::new(0, 0, self.cols, self.rows - 1),
+            None => Rect::new(0, 0, self.cols, self.rows),
+        }
+    }
+
+    pub fn framed(&self, tab: &Tab) -> bool {
+        self.cfg.ui.pane_frames && !tab.zoomed && tab.root.panes().len() > 1
+    }
+
+    /// Outer rectangles of the visible panes of a tab.
+    pub fn visible_rects(&self, tab: &Tab) -> Vec<(PaneId, Rect)> {
+        let area = self.main_area();
+        if tab.zoomed {
+            return vec![(tab.active, area)];
+        }
+        let gap = if self.framed(tab) { 0 } else { 1 };
+        tab.root.rects(area, gap)
+    }
+
+    pub fn inner(&self, tab: &Tab, r: Rect) -> Rect {
+        if self.framed(tab) { r.inner(1) } else { r }
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) {
+        self.cols = cols.max(10);
+        self.rows = rows.max(4);
+        self.relayout();
+    }
+
+    pub fn relayout(&mut self) {
+        let mut sizes = Vec::new();
+        for tab in &self.tabs {
+            let area = self.main_area();
+            let gap = if self.cfg.ui.pane_frames && tab.root.panes().len() > 1 { 0 } else { 1 };
+            let framed = gap == 0;
+            for (id, r) in tab.root.rects(area, gap) {
+                let r = if tab.zoomed && id == tab.active {
+                    area
+                } else if framed {
+                    r.inner(1)
+                } else {
+                    r
+                };
+                sizes.push((id, r.w, r.h));
+            }
+        }
+        for (id, w, h) in sizes {
+            if let Some(p) = self.panes.get_mut(&id) {
+                p.resize(w, h);
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active_tab]
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active_tab]
+    }
+
+    pub fn active_pane(&self) -> Option<&Pane> {
+        self.panes.get(&self.tab().active)
+    }
+
+    pub fn active_pane_mut(&mut self) -> Option<&mut Pane> {
+        let id = self.tab().active;
+        self.panes.get_mut(&id)
+    }
+
+    // ───────────────────────────── panes ─────────────────────────────
+
+    fn on_pty(&mut self, id: PaneId, data: &[u8]) {
+        let Some(p) = self.panes.get_mut(&id) else { return };
+        let events = p.feed(data);
+        self.handle_term_events(id, events);
+        let visible = {
+            let tab = self.tab();
+            if tab.zoomed { tab.active == id } else { tab.root.contains(id) }
+        };
+        if visible {
+            self.dirty = true;
+        } else if let Some(t) = self.tabs.iter_mut().find(|t| t.root.contains(id)) {
+            if !t.activity {
+                t.activity = true;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn handle_term_events(&mut self, id: PaneId, events: Vec<TermEvent>) {
+        for e in events {
+            match e {
+                TermEvent::PtyWrite(s) => {
+                    if let Some(p) = self.panes.get(&id) {
+                        p.write(s.into_bytes());
+                    }
+                }
+                TermEvent::TextAreaSizeRequest(f) => {
+                    if let Some(p) = self.panes.get(&id) {
+                        let s = f(p.window_size());
+                        p.write(s.into_bytes());
+                    }
+                }
+                TermEvent::Title(t) => {
+                    if let Some(p) = self.panes.get_mut(&id) {
+                        p.title = t;
+                        self.dirty = true;
+                    }
+                }
+                TermEvent::ResetTitle => {
+                    if let Some(p) = self.panes.get_mut(&id) {
+                        p.title.clear();
+                        self.dirty = true;
+                    }
+                }
+                TermEvent::ClipboardStore(_, text) => self.copy_to_clipboard(&text),
+                TermEvent::Bell => self.broadcast_raw(b"\x07"),
+                _ => {}
+            }
+        }
+    }
+
+    fn shell(&self) -> String {
+        if self.cfg.general.shell.trim().is_empty() { sys::user_shell() } else { self.cfg.general.shell.clone() }
+    }
+
+    fn spawn_pane(&mut self, cwd: PathBuf, cols: u16, rows: u16) -> Result<PaneId, String> {
+        let id = self.next_pane;
+        self.next_pane += 1;
+        let shell = self.shell();
+        let pane = Pane::spawn(
+            Spawn {
+                id,
+                shell: &shell,
+                cwd: &cwd,
+                cols,
+                rows,
+                scrollback: self.cfg.general.scrollback,
+                session: &self.name,
+            },
+            self.tx.clone(),
+        )
+        .map_err(|e| format!("cannot start {shell}: {e}"))?;
+        self.panes.insert(id, pane);
+        Ok(id)
+    }
+
+    /// Directory for a new pane: wherever the active pane currently is.
+    fn current_cwd(&self) -> PathBuf {
+        self.tabs
+            .get(self.active_tab)
+            .and_then(|t| self.panes.get(&t.active))
+            .and_then(|p| p.cwd())
+            .unwrap_or_else(|| self.cwd.clone())
+    }
+
+    fn new_tab_with_layout(&mut self, layout: &LayoutDef, cwd: Option<PathBuf>) -> Result<(), String> {
+        let base = cwd.unwrap_or_else(|| self.cwd.clone());
+        let mut specs = Vec::new();
+        let mut n = 0;
+        let tree = layout.build(&mut |spec: LeafSpec| {
+            n += 1;
+            specs.push(spec);
+            n
+        });
+        // Allocate real panes in the same order.
+        let mut ids = HashMap::new();
+        let area = self.main_area();
+        for (i, spec) in specs.iter().enumerate() {
+            let dir = match &spec.cwd {
+                Some(c) => {
+                    let p = PathBuf::from(shellexpand(c));
+                    if p.is_absolute() { p } else { base.join(p) }
+                }
+                None => base.clone(),
+            };
+            let id = self.spawn_pane(dir, area.w, area.h)?;
+            ids.insert(i as PaneId + 1, id);
+            if let Some(cmd) = &spec.command {
+                if let Some(p) = self.panes.get(&id) {
+                    p.write(format!("{cmd}\r").into_bytes());
+                }
+            }
+        }
+        let root = remap(tree, &ids);
+        let first = root.panes()[0];
+        let name = self.panes.get(&first).map(|p| p.process.clone()).unwrap_or_else(|| "shell".into());
+        let tab =
+            Tab { name, custom_name: false, root, active: first, zoomed: false, recent: vec![first], activity: false };
+        let at = if self.tabs.is_empty() { 0 } else { self.active_tab + 1 };
+        self.tabs.insert(at, tab);
+        self.switch_tab(at);
+        self.relayout();
+        Ok(())
+    }
+
+    fn split(&mut self, axis: Option<Axis>) {
+        let cwd = self.current_cwd();
+        let active = self.tab().active;
+        let axis = axis.unwrap_or_else(|| {
+            let rects = self.visible_rects(self.tab());
+            let r = rects.iter().find(|(id, _)| *id == active).map(|(_, r)| *r).unwrap_or_default();
+            if r.w >= r.h * 2 { Axis::LeftRight } else { Axis::TopBottom }
+        });
+        let id = match self.spawn_pane(cwd, 10, 5) {
+            Ok(id) => id,
+            Err(e) => return self.toast(e),
+        };
+        let tab = self.tab_mut();
+        tab.zoomed = false;
+        tab.root.split(active, axis, id);
+        tab.focus(id);
+        self.relayout();
+    }
+
+    /// Remove a pane right away (its process gets SIGHUP).
+    pub fn remove_pane(&mut self, id: PaneId) {
+        if let Some(mut p) = self.panes.remove(&id) {
+            if !p.exited {
+                p.hangup();
+            }
+            p.exited = true;
+            if let Some(c) = p.child.take() {
+                self.zombies.push(c);
+            }
+        }
+        let Some(ti) = self.tabs.iter().position(|t| t.root.contains(id)) else { return };
+        let tab = &mut self.tabs[ti];
+        match tab.root.clone().remove(id) {
+            Some(root) => {
+                tab.root = root;
+                tab.recent.retain(|p| *p != id);
+                if tab.active == id {
+                    let next = tab.recent.first().copied().unwrap_or_else(|| tab.root.panes()[0]);
+                    tab.focus(next);
+                }
+                if tab.root.panes().len() == 1 {
+                    tab.zoomed = false;
+                }
+            }
+            None => {
+                self.tabs.remove(ti);
+                if self.tabs.is_empty() {
+                    self.quit = true;
+                    return;
+                }
+                let shift = |i: usize| if i > ti { i - 1 } else { i };
+                let last = shift(self.last_tab).min(self.tabs.len() - 1);
+                self.active_tab = if self.active_tab == ti { last } else { shift(self.active_tab) };
+                self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+                self.last_tab = last;
+                self.tabs[self.active_tab].activity = false;
+            }
+        }
+        if matches!(self.mode, Mode::Scroll) {
+            self.mode = Mode::Normal;
+        }
+        self.drag = None;
+        self.relayout();
+    }
+
+    fn close_tab(&mut self) {
+        for id in self.tab().root.panes() {
+            self.remove_pane(id);
+        }
+    }
+
+    pub fn switch_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        if i != self.active_tab {
+            self.last_tab = self.active_tab;
+        }
+        self.active_tab = i;
+        self.tabs[i].activity = false;
+        if matches!(self.mode, Mode::Scroll) {
+            self.exit_scroll();
+        }
+        self.dirty = true;
+    }
+
+    pub fn focus_pane(&mut self, id: PaneId) {
+        if self.tab().active != id && matches!(self.mode, Mode::Scroll) {
+            self.exit_scroll();
+        }
+        self.tab_mut().focus(id);
+        self.dirty = true;
+    }
+
+    fn focus_dir(&mut self, dir: Dir) {
+        if self.tab().zoomed {
+            self.tab_mut().zoomed = false;
+            self.relayout();
+        }
+        let rects = self.visible_rects(self.tab());
+        let tab = self.tab();
+        if let Some(id) = neighbour(&rects, tab.active, dir, &tab.recent) {
+            self.focus_pane(id);
+        }
+    }
+
+    fn resize_active(&mut self, dir: Dir) {
+        let active = self.tab().active;
+        let (axis, delta) = match dir {
+            Dir::Left => (Axis::LeftRight, -0.05),
+            Dir::Right => (Axis::LeftRight, 0.05),
+            Dir::Up => (Axis::TopBottom, -0.05),
+            Dir::Down => (Axis::TopBottom, 0.05),
+        };
+        if self.tab_mut().root.resize(active, axis, delta) {
+            self.relayout();
+        }
+    }
+
+    pub fn exit_scroll(&mut self) {
+        if let Some(p) = self.active_pane_mut() {
+            if p.term.mode().contains(alacritty_terminal::term::TermMode::VI) {
+                p.term.toggle_vi_mode();
+            }
+            p.term.selection = None;
+            p.term.scroll_display(Scroll::Bottom);
+        }
+        self.mode = Mode::Normal;
+        self.dirty = true;
+    }
+
+    fn is_busy(&self, id: PaneId) -> bool {
+        let shell = self.shell();
+        let shell_name = std::path::Path::new(&shell).file_name().and_then(|s| s.to_str()).unwrap_or("sh").to_string();
+        self.panes.get(&id).is_some_and(|p| p.process != shell_name && !p.process.is_empty())
+    }
+
+    // ───────────────────────────── actions ─────────────────────────────
+
+    pub fn act(&mut self, client: ClientId, a: Action) {
+        use Action::*;
+        self.mode = Mode::Normal;
+        match a {
+            NewPane => self.split(None),
+            SplitRight => self.split(Some(Axis::LeftRight)),
+            SplitDown => self.split(Some(Axis::TopBottom)),
+            ClosePane => {
+                let id = self.tab().active;
+                if self.is_busy(id) {
+                    let what = self.panes.get(&id).map(|p| p.process.clone()).unwrap_or_default();
+                    self.mode = Mode::Confirm(Confirm {
+                        kind: ConfirmKind::ClosePane(id),
+                        message: format!("'{what}' is still running. Close this pane?"),
+                    });
+                } else {
+                    self.remove_pane(id);
+                }
+            }
+            FocusLeft => self.focus_dir(Dir::Left),
+            FocusRight => self.focus_dir(Dir::Right),
+            FocusUp => self.focus_dir(Dir::Up),
+            FocusDown => self.focus_dir(Dir::Down),
+            FocusNext => {
+                let panes = self.tab().root.panes();
+                let i = panes.iter().position(|p| *p == self.tab().active).unwrap_or(0);
+                let next = panes[(i + 1) % panes.len()];
+                if self.tab().zoomed {
+                    self.tab_mut().zoomed = false;
+                    self.relayout();
+                }
+                self.focus_pane(next);
+            }
+            ResizeLeft => self.resize_active(Dir::Left),
+            ResizeRight => self.resize_active(Dir::Right),
+            ResizeUp => self.resize_active(Dir::Up),
+            ResizeDown => self.resize_active(Dir::Down),
+            ResizeMode => {
+                if self.tab().root.panes().len() > 1 {
+                    self.mode = Mode::Resize;
+                } else {
+                    self.toast("only one pane here — split first");
+                }
+            }
+            Zoom => {
+                if self.tab().root.panes().len() > 1 {
+                    let t = self.tab_mut();
+                    t.zoomed = !t.zoomed;
+                    self.relayout();
+                }
+            }
+            NewTab => {
+                let cwd = self.current_cwd();
+                let single = crate::layout::builtin("single").unwrap();
+                if let Err(e) = self.new_tab_with_layout(&single, Some(cwd)) {
+                    self.toast(e);
+                }
+            }
+            CloseTab => {
+                let n = self.tab().root.panes().len();
+                let busy = self.tab().root.panes().iter().any(|p| self.is_busy(*p));
+                if n > 1 || busy {
+                    self.mode = Mode::Confirm(Confirm {
+                        kind: ConfirmKind::CloseTab,
+                        message: format!("Close tab '{}' and its {} pane(s)?", self.tab().name, n),
+                    });
+                } else {
+                    self.close_tab();
+                }
+            }
+            NextTab => {
+                let i = (self.active_tab + 1) % self.tabs.len();
+                self.switch_tab(i);
+            }
+            PrevTab => {
+                let i = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+                self.switch_tab(i);
+            }
+            GoToTab(n) => {
+                let i = n as usize - 1;
+                if i < self.tabs.len() {
+                    self.switch_tab(i);
+                }
+            }
+            RenameTab => {
+                let cur = self.tab().name.clone();
+                self.mode = Mode::Prompt(Prompt {
+                    kind: PromptKind::RenameTab,
+                    title: "Rename tab".into(),
+                    cursor: cur.chars().count(),
+                    input: cur,
+                    error: None,
+                });
+            }
+            RenameSession => {
+                let cur = self.name.clone();
+                self.mode = Mode::Prompt(Prompt {
+                    kind: PromptKind::RenameSession,
+                    title: "Rename session".into(),
+                    cursor: cur.chars().count(),
+                    input: cur,
+                    error: None,
+                });
+            }
+            ScrollMode => {
+                if let Some(p) = self.active_pane_mut() {
+                    if !p.term.mode().contains(alacritty_terminal::term::TermMode::VI) {
+                        p.term.toggle_vi_mode();
+                    }
+                    self.mode = Mode::Scroll;
+                }
+            }
+            Sessions => {
+                let sessions = session::list_except(Some(&self.name));
+                self.mode = Mode::Picker(Picker { selected: if sessions.is_empty() { 0 } else { 1 }, sessions });
+                self.mode_client = Some(client);
+            }
+            Detach => self.send_to(client, ServerMsg::Detached),
+            KillSession => {
+                self.mode = Mode::Confirm(Confirm {
+                    kind: ConfirmKind::KillSession,
+                    message: format!("End session '{}'? All its programs will be stopped.", self.name),
+                });
+            }
+            Help => self.mode = Mode::Help { scroll: 0 },
+            SendPrefix => {
+                let ev = crossterm::event::KeyEvent::new(self.res.keymap.prefix.code, self.res.keymap.prefix.mods);
+                if let Some(p) = self.active_pane() {
+                    let bytes = crate::keys::encode_key(&ev, *p.term.mode());
+                    p.write(bytes);
+                }
+            }
+            ReloadConfig => self.reload_config(),
+        }
+        self.dirty = true;
+    }
+
+    pub fn confirm(&mut self, kind: ConfirmKind) {
+        self.mode = Mode::Normal;
+        match kind {
+            ConfirmKind::KillSession => self.quit = true,
+            ConfirmKind::CloseTab => self.close_tab(),
+            ConfirmKind::ClosePane(id) => self.remove_pane(id),
+        }
+        self.dirty = true;
+    }
+
+    /// Apply a prompt. Returns an error to show in the prompt.
+    pub fn submit_prompt(&mut self, client: ClientId, p: &Prompt) -> Result<(), String> {
+        let text = p.input.trim().to_string();
+        match p.kind {
+            PromptKind::RenameTab => {
+                let t = self.tab_mut();
+                if text.is_empty() {
+                    t.custom_name = false;
+                } else {
+                    t.name = text;
+                    t.custom_name = true;
+                }
+            }
+            PromptKind::RenameSession => {
+                self.rename_session(&text)?;
+                self.toast(format!("session renamed to '{text}' ✿"));
+            }
+            PromptKind::NewSession => {
+                session::validate_name(&text)?;
+                if text == self.name || session::exists(&text) {
+                    return Err(format!("'{text}' already exists"));
+                }
+                let cwd = self.current_cwd();
+                session::create(&text, &self.cfg.general.default_layout, Some(&cwd))?;
+                self.send_to(client, ServerMsg::Switch(text));
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn switch_client(&mut self, client: ClientId, name: String) {
+        self.send_to(client, ServerMsg::Switch(name));
+    }
+}
+
+fn remap(n: Node, ids: &HashMap<PaneId, PaneId>) -> Node {
+    match n {
+        Node::Leaf(i) => Node::Leaf(ids[&i]),
+        Node::Split { axis, ratio, a, b } => {
+            Node::Split { axis, ratio, a: Box::new(remap(*a, ids)), b: Box::new(remap(*b, ids)) }
+        }
+    }
+}
+
+fn shellexpand(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix("~/") {
+        if let Some(h) = sys::home_dir() {
+            return h.join(rest).to_string_lossy().into_owned();
+        }
+    }
+    if s == "~" {
+        if let Some(h) = sys::home_dir() {
+            return h.to_string_lossy().into_owned();
+        }
+    }
+    s.to_string()
+}
+
+pub fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn log(msg: &str) {
+    let _ = writeln!(std::io::stderr(), "{msg}");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_works() {
+        assert_eq!(super::base64(b""), "");
+        assert_eq!(super::base64(b"f"), "Zg==");
+        assert_eq!(super::base64(b"fo"), "Zm8=");
+        assert_eq!(super::base64(b"foo"), "Zm9v");
+        assert_eq!(super::base64("あ".as_bytes()), "44GC");
+    }
+}

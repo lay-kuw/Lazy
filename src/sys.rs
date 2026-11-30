@@ -1,0 +1,262 @@
+//! Thin, safe wrappers around the few libc calls we need.
+
+use std::ffi::CStr;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn is_tty() -> bool {
+    unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
+}
+
+pub fn uid() -> u32 {
+    unsafe { libc::getuid() }
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+pub fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    if !ok {
+        return "localhost".into();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let s = String::from_utf8_lossy(&buf[..end]).into_owned();
+    // Short host name only: compact status bars are nicer.
+    s.split('.').next().unwrap_or(&s).to_string()
+}
+
+pub fn username() -> String {
+    if let Ok(u) = std::env::var("USER") {
+        if !u.is_empty() {
+            return u;
+        }
+    }
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_name.is_null() {
+            return CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned();
+        }
+    }
+    "user".into()
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("HOME") {
+        if !h.is_empty() {
+            return Some(PathBuf::from(h));
+        }
+    }
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_dir.is_null() {
+            let s = CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned();
+            return Some(PathBuf::from(s));
+        }
+    }
+    None
+}
+
+/// Login shell of the user: $SHELL, then passwd, then /bin/sh.
+pub fn user_shell() -> String {
+    if let Ok(s) = std::env::var("SHELL") {
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_shell.is_null() {
+            let s = CStr::from_ptr((*pw).pw_shell).to_string_lossy().into_owned();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    "/bin/sh".into()
+}
+
+/// Format a unix timestamp in local time with a strftime pattern.
+#[allow(deprecated)] // libc::time_t on musl
+pub fn strftime(ts: u64, fmt: &str) -> String {
+    let Ok(cfmt) = std::ffi::CString::new(fmt) else { return String::new() };
+    unsafe {
+        let t = ts as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return String::new();
+        }
+        let mut buf = [0u8; 128];
+        let n = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), cfmt.as_ptr(), &tm);
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+}
+
+pub fn set_cloexec(fd: RawFd) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+        }
+    }
+}
+
+pub fn winsize(cols: u16, rows: u16) -> libc::winsize {
+    libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
+}
+
+/// Open a new pseudo terminal pair (master, slave).
+pub fn openpty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut master: libc::c_int = -1;
+    let mut slave: libc::c_int = -1;
+    let mut ws = winsize(cols, rows);
+    // `*mut` on macOS, `*const` on Linux.
+    #[allow(clippy::unnecessary_mut_passed)]
+    let r = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws) };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    set_cloexec(master);
+    set_cloexec(slave);
+    unsafe { Ok((OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))) }
+}
+
+pub fn set_winsize(fd: &impl AsRawFd, cols: u16, rows: u16) {
+    let ws = winsize(cols, rows);
+    unsafe {
+        libc::ioctl(fd.as_raw_fd(), libc::TIOCSWINSZ, &ws);
+    }
+}
+
+/// Process group currently in the foreground of the terminal.
+pub fn foreground_pgrp(fd: &impl AsRawFd) -> Option<i32> {
+    let pg = unsafe { libc::tcgetpgrp(fd.as_raw_fd()) };
+    (pg > 0).then_some(pg)
+}
+
+/// Short command name of a process ("zsh", "vim", ...).
+pub fn process_name(pid: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        let s = s.trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = [0u8; 256];
+        let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Working directory of a process, where the platform lets us see it.
+pub fn process_cwd(pid: i32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe {
+            let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+            let n = libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&mut info as *mut libc::proc_vnodepathinfo).cast(),
+                size,
+            );
+            if n != size {
+                return None;
+            }
+            let path = CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast());
+            Some(PathBuf::from(path.to_string_lossy().into_owned()))
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+pub fn kill_group(pid: i32, sig: libc::c_int) {
+    unsafe {
+        libc::kill(-pid, sig);
+        libc::kill(pid, sig);
+    }
+}
+
+pub fn ignore_signal(sig: libc::c_int) {
+    unsafe {
+        libc::signal(sig, libc::SIG_IGN);
+    }
+}
+
+/// uid of the process on the other end of a unix socket.
+pub fn peer_uid(fd: &impl AsRawFd) -> Option<u32> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        let mut cred: libc::ucred = std::mem::zeroed();
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let r = libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        );
+        (r == 0).then_some(cred.uid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        let r = unsafe { libc::getpeereid(fd.as_raw_fd(), &mut uid, &mut gid) };
+        (r == 0).then_some(uid)
+    }
+}
+
+/// Detach from the controlling terminal and redirect stdio.
+pub fn daemonize_stdio(log: Option<&std::fs::File>) {
+    unsafe {
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+        if null >= 0 {
+            libc::dup2(null, 0);
+            libc::dup2(null, 1);
+            match log {
+                Some(f) => {
+                    libc::dup2(f.as_raw_fd(), 2);
+                }
+                None => {
+                    libc::dup2(null, 2);
+                }
+            }
+            if null > 2 {
+                libc::close(null);
+            }
+        }
+    }
+}
+
+/// Terminal size, never zero (some PTYs report 0x0 until resized).
+pub fn term_size() -> (u16, u16) {
+    match crossterm::terminal::size() {
+        Ok((c, r)) if c > 0 && r > 0 => (c, r),
+        _ => (80, 24),
+    }
+}

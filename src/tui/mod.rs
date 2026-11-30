@@ -1,0 +1,907 @@
+//! The startup menu, layout selector, session manager and settings screen.
+//! Everything works with arrows, Enter and Esc; the bottom line always shows
+//! the keys that work on the current screen.
+
+mod widgets;
+
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use crate::client::TermGuard;
+use crate::config::{Config, Resolved};
+use crate::ipc::SessionInfo;
+use crate::render::{Frame, Rect, Style, Writer, str_width, truncate};
+use crate::{session, shell, theme};
+
+use widgets::TextInput;
+
+pub enum MenuResult {
+    Attach(String),
+    Exit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Main,
+    Attach,
+    Manage,
+    New,
+    Settings,
+    Ssh,
+}
+
+enum Overlay {
+    None,
+    Confirm { message: String, action: ConfirmAction },
+    Rename { from: String, input: TextInput, error: Option<String> },
+}
+
+#[derive(Clone, Debug)]
+enum ConfirmAction {
+    Kill(String),
+    InstallSsh(String),
+    UninstallSsh(String),
+    DiscardSettings,
+}
+
+struct NewForm {
+    name: TextInput,
+    dir: TextInput,
+    layout: usize,
+    field: usize,
+    error: Option<String>,
+}
+
+/// One editable row of the settings screen.
+struct Setting {
+    label: &'static str,
+    options: Vec<String>,
+    index: usize,
+}
+
+struct App {
+    cfg: Config,
+    res: Resolved,
+    autostart: bool,
+    settings_only: bool,
+    screen: Screen,
+    overlay: Overlay,
+    sessions: Vec<SessionInfo>,
+    main_sel: usize,
+    list_sel: usize,
+    form: NewForm,
+    settings: Vec<Setting>,
+    settings_sel: usize,
+    settings_dirty: bool,
+    ssh_shell: String,
+    message: Option<(String, bool)>,
+    layouts: Vec<String>,
+}
+
+const MAIN_ITEMS: usize = 5;
+
+fn home_short(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    if let Some(h) = crate::sys::home_dir() {
+        let h = h.to_string_lossy().into_owned();
+        if s == h {
+            return "~".into();
+        }
+        if let Some(rest) = s.strip_prefix(&format!("{h}/")) {
+            return format!("~/{rest}");
+        }
+    }
+    s
+}
+
+fn expand(s: &str) -> PathBuf {
+    if s == "~" {
+        return crate::sys::home_dir().unwrap_or_default();
+    }
+    if let Some(rest) = s.strip_prefix("~/") {
+        return crate::sys::home_dir().unwrap_or_default().join(rest);
+    }
+    PathBuf::from(s)
+}
+
+impl App {
+    fn new(cfg: Config, autostart: bool, settings_only: bool) -> App {
+        let res = cfg.resolved();
+        let sessions = session::list();
+        let layouts = cfg.layout_names();
+        let layout = layouts.iter().position(|l| *l == cfg.general.default_layout).unwrap_or(0);
+        let cwd = std::env::current_dir().map(|p| home_short(&p)).unwrap_or_else(|_| "~".into());
+        let mut app = App {
+            res,
+            autostart,
+            settings_only,
+            screen: if settings_only { Screen::Settings } else { Screen::Main },
+            overlay: Overlay::None,
+            main_sel: if !sessions.is_empty() { 1 } else { 0 },
+            sessions,
+            list_sel: 0,
+            form: NewForm { name: TextInput::new(""), dir: TextInput::new(&cwd), layout, field: 0, error: None },
+            settings: Vec::new(),
+            settings_sel: 0,
+            settings_dirty: false,
+            ssh_shell: shell::detect(),
+            message: None,
+            layouts,
+            cfg,
+        };
+        app.load_settings();
+        app
+    }
+
+    fn refresh(&mut self) {
+        self.sessions = session::list();
+        if self.list_sel >= self.sessions.len() {
+            self.list_sel = self.sessions.len().saturating_sub(1);
+        }
+    }
+
+    fn flash(&mut self, msg: impl Into<String>, error: bool) {
+        self.message = Some((msg.into(), error));
+    }
+
+    // ───────────────────────────── settings model ─────────────────────────────
+
+    fn load_settings(&mut self) {
+        let c = &self.cfg;
+        let opt = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pick = |opts: &[String], cur: &str| opts.iter().position(|o| o == cur).unwrap_or(0);
+        let mk = |label, options: Vec<String>, cur: &str| {
+            let index = pick(&options, cur);
+            Setting { label, options, index }
+        };
+        let status = if !c.status_bar.show { "hidden".to_string() } else { c.status_bar.position.clone() };
+        let mut prefixes = opt(&["Ctrl+a", "Ctrl+b", "Ctrl+Space", "Ctrl+s", "Ctrl+g"]);
+        if !prefixes.contains(&c.keys.prefix) {
+            prefixes.insert(0, c.keys.prefix.clone());
+        }
+        self.settings = vec![
+            mk("Theme", opt(theme::THEME_NAMES), &c.theme.name),
+            mk("Icons", opt(&["unicode", "nerd", "ascii"]), &c.ui.icons),
+            mk("Borders", opt(theme::BORDER_NAMES), &c.ui.border),
+            mk("Pane frames", opt(&["on", "off"]), if c.ui.pane_frames { "on" } else { "off" }),
+            mk("Status bar", opt(&["bottom", "top", "hidden"]), &status),
+            mk("Key style", opt(&["prefix", "direct"]), &c.keys.style),
+            mk("Prefix key", prefixes, &c.keys.prefix),
+            mk("Mouse", opt(&["on", "off"]), if c.general.mouse { "on" } else { "off" }),
+            mk("Default layout", self.layouts.clone(), &c.general.default_layout),
+        ];
+    }
+
+    fn setting(&self, label: &str) -> &str {
+        let s = self.settings.iter().find(|s| s.label == label).unwrap();
+        &s.options[s.index]
+    }
+
+    /// Config with the (unsaved) settings applied — used for the live preview.
+    fn edited_config(&self) -> Config {
+        let mut c = self.cfg.clone();
+        c.theme.name = self.setting("Theme").into();
+        c.ui.icons = self.setting("Icons").into();
+        c.ui.border = self.setting("Borders").into();
+        c.ui.pane_frames = self.setting("Pane frames") == "on";
+        match self.setting("Status bar") {
+            "hidden" => c.status_bar.show = false,
+            pos => {
+                c.status_bar.show = true;
+                c.status_bar.position = pos.into();
+            }
+        }
+        c.keys.style = self.setting("Key style").into();
+        c.keys.prefix = self.setting("Prefix key").into();
+        c.general.mouse = self.setting("Mouse") == "on";
+        c.general.default_layout = self.setting("Default layout").into();
+        c
+    }
+
+    fn save_settings(&mut self) {
+        let c = self.edited_config();
+        let s = |v: &str| toml::Value::String(v.to_string());
+        let b = toml::Value::Boolean;
+        let values = vec![
+            ("theme", "name", s(&c.theme.name)),
+            ("ui", "icons", s(&c.ui.icons)),
+            ("ui", "border", s(&c.ui.border)),
+            ("ui", "pane_frames", b(c.ui.pane_frames)),
+            ("status_bar", "show", b(c.status_bar.show)),
+            ("status_bar", "position", s(&c.status_bar.position)),
+            ("keys", "style", s(&c.keys.style)),
+            ("keys", "prefix", s(&c.keys.prefix)),
+            ("general", "mouse", b(c.general.mouse)),
+            ("general", "default_layout", s(&c.general.default_layout)),
+        ];
+        match crate::config::write_values(&values) {
+            Ok(path) => {
+                self.cfg = c;
+                self.res = self.cfg.resolved();
+                self.settings_dirty = false;
+                let n = session::reload_all();
+                let extra = if n > 0 { format!(" · {n} session(s) updated") } else { String::new() };
+                self.flash(format!("saved to {} ✿{extra}", home_short(&path)), false);
+            }
+            Err(e) => self.flash(e, true),
+        }
+    }
+
+    // ───────────────────────────── drawing ─────────────────────────────
+
+    fn draw(&mut self, f: &mut Frame) {
+        // Settings preview the edited theme live.
+        let res = if self.screen == Screen::Settings { self.edited_config().resolved() } else { self.res.clone() };
+        let th = &res.theme;
+        f.fill(f.area(), Style::new(th.menu_fg, th.menu_bg));
+        let hints: Vec<(&str, &str)> = match self.screen {
+            Screen::Main => self.draw_main(f, &res),
+            Screen::Attach => self.draw_list(f, &res, "Attach to a session", false),
+            Screen::Manage => self.draw_list(f, &res, "Manage sessions", true),
+            Screen::New => self.draw_new(f, &res),
+            Screen::Settings => self.draw_settings(f, &res),
+            Screen::Ssh => self.draw_ssh(f, &res),
+        };
+        let hints = match &self.overlay {
+            Overlay::None => hints,
+            Overlay::Confirm { message, .. } => {
+                widgets::confirm(f, &res, message);
+                vec![("y", "yes"), ("n", "no")]
+            }
+            Overlay::Rename { from, input, error } => {
+                widgets::prompt(f, &res, &format!("Rename '{from}'"), input, error.as_deref());
+                vec![("⏎", "rename"), ("esc", "cancel")]
+            }
+        };
+        widgets::hint_bar(f, &res, &hints, self.message.as_ref().map(|(m, e)| (m.as_str(), *e)));
+    }
+
+    fn header(&self, f: &mut Frame, res: &Resolved, area: Rect, subtitle: &str) -> u16 {
+        let th = &res.theme;
+        let logo = if self.cfg.ui.logo {
+            format!("{}  l a z y  {}", res.icons.logo, res.icons.logo)
+        } else {
+            "l a z y".into()
+        };
+        let x = area.x + area.w.saturating_sub(str_width(&logo)) / 2;
+        f.text(x, area.y, &logo, Style::new(th.accent, th.menu_bg).bold(), area.right());
+        let tag = subtitle;
+        let x = area.x + area.w.saturating_sub(str_width(tag)) / 2;
+        f.text(x, area.y + 1, tag, Style::new(th.muted, th.menu_bg), area.right());
+        area.y + 3
+    }
+
+    fn card(&self, f: &Frame, w: u16, h: u16) -> Rect {
+        let area = Rect::new(0, 0, f.w, f.h.saturating_sub(1));
+        area.centered(w.min(area.w.saturating_sub(2)), h.min(area.h))
+    }
+
+    fn draw_main(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
+        let th = &res.theme;
+        let ic = &res.icons;
+        let shown = self.sessions.len().min(5) as u16;
+        let more = if self.sessions.len() > 5 { 1 } else { 0 };
+        let h = 3 + MAIN_ITEMS as u16 + 1 + if shown > 0 { 1 + shown + more } else { 1 };
+        let card = self.card(f, 58, h + 2);
+        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        let inner = Rect::new(card.x + 3, card.y + 1, card.w.saturating_sub(6), card.h.saturating_sub(2));
+        let mut y = self.header(f, res, inner, "Minimal · Lightweight · Intuitive · Kawaii");
+
+        let n = self.sessions.len();
+        let attach_label = if n == 0 {
+            "Attach to existing session  (none yet)".to_string()
+        } else {
+            format!("Attach to existing session  ({n})")
+        };
+        let exit_label = if self.autostart { "Continue without lazy" } else { "Exit" };
+        let items: [(&str, String, &str); MAIN_ITEMS] = [
+            (ic.new, "Create new session".into(), "n"),
+            (ic.attach, attach_label, "a"),
+            (ic.manage, "Manage sessions".into(), "m"),
+            (ic.settings, "Settings".into(), "s"),
+            (ic.exit, exit_label.into(), "q"),
+        ];
+        for (i, (icon, label, key)) in items.iter().enumerate() {
+            let sel = i == self.main_sel;
+            widgets::menu_item(f, res, Rect::new(inner.x, y, inner.w, 1), icon, label, key, sel, i == 1 && n == 0);
+            y += 1;
+        }
+        y += 1;
+        if shown > 0 {
+            f.text(inner.x, y, "Sessions", Style::new(th.accent2, th.menu_bg).bold(), inner.right());
+            let line = "─".repeat(inner.w.saturating_sub(10) as usize);
+            f.text(inner.x + 9, y, &line, Style::new(th.border_inactive, th.menu_bg), inner.right());
+            y += 1;
+            for s in self.sessions.iter().take(5) {
+                widgets::session_row(f, res, Rect::new(inner.x, y, inner.w, 1), s, false);
+                y += 1;
+            }
+            if self.sessions.len() > 5 {
+                f.text(
+                    inner.x + 2,
+                    y,
+                    &format!("… and {} more", self.sessions.len() - 5),
+                    Style::new(th.muted, th.menu_bg),
+                    inner.right(),
+                );
+            }
+        } else {
+            f.text(
+                inner.x,
+                y,
+                "No sessions yet — create your first one ✿",
+                Style::new(th.muted, th.menu_bg),
+                inner.right(),
+            );
+        }
+        vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "attach"), ("s", "settings"), ("q", "quit")]
+    }
+
+    fn draw_list(&self, f: &mut Frame, res: &Resolved, title: &str, manage: bool) -> Vec<(&'static str, &'static str)> {
+        let th = &res.theme;
+        let rows = (self.sessions.len() as u16).clamp(1, 12);
+        let card = self.card(f, 62, rows + 8);
+        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        f.text(card.x + 2, card.y, &format!(" {title} "), Style::new(th.accent, th.menu_bg).bold(), card.right());
+        let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(4));
+        if self.sessions.is_empty() {
+            f.text(inner.x, inner.y, "No sessions yet.", Style::new(th.menu_fg, th.menu_bg), inner.right());
+            f.text(inner.x, inner.y + 2, "Press n to create one ✿", Style::new(th.muted, th.menu_bg), inner.right());
+            return vec![("n", "new session"), ("esc", "back")];
+        }
+        let head = format!("    {:<20} {:<9} {}", "NAME", "STATUS", "LAST ATTACHED");
+        f.text(inner.x, inner.y, &head, Style::new(th.muted, th.menu_bg), inner.right());
+        let visible = inner.h.saturating_sub(2) as usize;
+        let start = self.list_sel.saturating_sub(visible.saturating_sub(1));
+        for (row, i) in (start..self.sessions.len()).take(visible).enumerate() {
+            let r = Rect::new(inner.x, inner.y + 1 + row as u16, inner.w, 1);
+            widgets::session_row(f, res, r, &self.sessions[i], i == self.list_sel);
+        }
+        if manage {
+            vec![("↑↓", "move"), ("⏎", "attach"), ("r", "rename"), ("x", "end"), ("n", "new"), ("esc", "back")]
+        } else {
+            vec![("↑↓", "move"), ("⏎", "attach"), ("n", "new"), ("esc", "back")]
+        }
+    }
+
+    fn draw_new(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
+        let th = &res.theme;
+        let card = self.card(f, 72, 20);
+        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        f.text(card.x + 2, card.y, " Create a new session ", Style::new(th.accent, th.menu_bg).bold(), card.right());
+        let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
+        let fm = &self.form;
+        let placeholder = session::suggest_name(&self.sessions.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
+        let mut cursor = None;
+        let label_w = 11;
+        let field = |f: &mut Frame, y: u16, label: &str, input: &TextInput, focused: bool, ph: &str| {
+            let ls =
+                if focused { Style::new(th.accent, th.menu_bg).bold() } else { Style::new(th.menu_fg, th.menu_bg) };
+            f.text(inner.x, y, label, ls, inner.right());
+            let r = Rect::new(inner.x + label_w, y, inner.w.saturating_sub(label_w), 1);
+            widgets::input_field(f, res, r, input, focused, ph)
+        };
+        if let Some(c) = field(f, inner.y, "Name", &fm.name, fm.field == 0, &placeholder) {
+            cursor = Some(c);
+        }
+        if let Some(c) = field(f, inner.y + 2, "Directory", &fm.dir, fm.field == 1, "~") {
+            cursor = Some(c);
+        }
+        let ly = inner.y + 4;
+        let ls =
+            if fm.field == 2 { Style::new(th.accent, th.menu_bg).bold() } else { Style::new(th.menu_fg, th.menu_bg) };
+        f.text(inner.x, ly, "Layout", ls, inner.right());
+        widgets::layout_picker(
+            f,
+            res,
+            &self.cfg,
+            Rect::new(inner.x, ly + 1, inner.w, 8),
+            &self.layouts,
+            fm.layout,
+            fm.field == 2,
+        );
+
+        let by = inner.y + 14;
+        let create_sel = fm.field == 3;
+        let btn = format!(" {} Create & attach ", res.icons.new);
+        let bs = if create_sel {
+            Style::new(th.selected_fg, th.selected_bg).bold()
+        } else {
+            Style::new(th.accent, th.menu_bg).bold()
+        };
+        let bx = inner.x + inner.w.saturating_sub(str_width(&btn)) / 2;
+        f.text(bx, by, &btn, bs, inner.right());
+        if let Some(e) = &fm.error {
+            let e = truncate(e, inner.w);
+            let x = inner.x + inner.w.saturating_sub(str_width(&e)) / 2;
+            f.text(x, by + 1, &e, Style::new(th.warning, th.menu_bg), inner.right());
+        }
+        f.cursor = cursor;
+        if fm.field == 2 {
+            vec![("←→", "layout"), ("↑↓/tab", "field"), ("⏎", "create"), ("esc", "back")]
+        } else {
+            vec![("↑↓/tab", "field"), ("⏎", "create"), ("esc", "back")]
+        }
+    }
+
+    fn draw_settings(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
+        let th = &res.theme;
+        let rows = self.settings.len() as u16 + 3;
+        let card = self.card(f, 74, rows + 12);
+        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        let title = if self.settings_dirty { " Settings  • unsaved " } else { " Settings " };
+        f.text(card.x + 2, card.y, title, Style::new(th.accent, th.menu_bg).bold(), card.right());
+        let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
+        let direct = self.setting("Key style") == "direct";
+        let mut y = inner.y;
+        let total = self.settings.len() + 2;
+        for (i, s) in self.settings.iter().enumerate() {
+            let disabled = s.label == "Prefix key" && direct;
+            let value =
+                if disabled { "— (direct style)".to_string() } else { format!("‹ {} ›", s.options[s.index]) };
+            widgets::setting_row(
+                f,
+                res,
+                Rect::new(inner.x, y, inner.w, 1),
+                s.label,
+                &value,
+                i == self.settings_sel,
+                disabled,
+            );
+            y += 1;
+        }
+        let ssh_state = if shell::is_installed(&self.ssh_shell) { "on" } else { "off" };
+        widgets::setting_row(
+            f,
+            res,
+            Rect::new(inner.x, y, inner.w, 1),
+            "SSH autostart",
+            &format!("{ssh_state} · open ›"),
+            self.settings_sel == self.settings.len(),
+            false,
+        );
+        y += 1;
+        widgets::setting_row(
+            f,
+            res,
+            Rect::new(inner.x, y, inner.w, 1),
+            "Save",
+            "write config.toml ✓",
+            self.settings_sel == total - 1,
+            false,
+        );
+        y += 2;
+        f.text(inner.x, y, "Preview", Style::new(th.accent2, th.menu_bg).bold(), inner.right());
+        widgets::preview(f, res, &self.edited_config(), Rect::new(inner.x, y + 1, inner.w, 8));
+
+        if self.settings_sel < self.settings.len() {
+            vec![("↑↓", "move"), ("←→", "change"), ("⏎", "save"), ("esc", "back")]
+        } else {
+            vec![("↑↓", "move"), ("⏎", "open"), ("esc", "back")]
+        }
+    }
+
+    fn draw_ssh(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
+        let th = &res.theme;
+        let card = self.card(f, 76, 24);
+        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        f.text(card.x + 2, card.y, " SSH autostart ", Style::new(th.accent, th.menu_bg).bold(), card.right());
+        let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
+        let normal = Style::new(th.menu_fg, th.menu_bg);
+        let muted = Style::new(th.muted, th.menu_bg);
+        let mut y = inner.y;
+        for line in [
+            "Show this menu automatically when you log in over SSH.",
+            "Only interactive logins: scp, sftp, rsync and `ssh host cmd` are never touched.",
+        ] {
+            for l in crate::render::wrap(line, inner.w) {
+                f.text(inner.x, y, &l, normal, inner.right());
+                y += 1;
+            }
+        }
+        y += 1;
+        let rc = shell::rc_file(&self.ssh_shell).map(|p| home_short(&p)).unwrap_or_default();
+        let installed = shell::is_installed(&self.ssh_shell);
+        f.text(inner.x, y, "Shell", normal, inner.right());
+        f.text(
+            inner.x + 10,
+            y,
+            &format!("‹ {} ›  {}", self.ssh_shell, rc),
+            Style::new(th.accent, th.menu_bg).bold(),
+            inner.right(),
+        );
+        y += 1;
+        f.text(inner.x, y, "Status", normal, inner.right());
+        let (st, sc) = if installed { ("enabled ✿", th.accent3) } else { ("not enabled", th.muted) };
+        f.text(inner.x + 10, y, st, Style::new(sc, th.menu_bg).bold(), inner.right());
+        y += 2;
+        f.text(inner.x, y, "The snippet (you can also add it by hand):", muted, inner.right());
+        y += 1;
+        let snip = shell::snippet(&self.ssh_shell).unwrap_or_default();
+        for l in snip.lines() {
+            if y >= inner.bottom() {
+                break;
+            }
+            f.text(
+                inner.x + 1,
+                y,
+                &truncate(l, inner.w.saturating_sub(1)),
+                Style::new(th.accent2, th.menu_bg),
+                inner.right(),
+            );
+            y += 1;
+        }
+        if installed {
+            vec![("←→", "shell"), ("u", "remove from rc"), ("esc", "back")]
+        } else {
+            vec![("←→", "shell"), ("i", "add to rc"), ("esc", "back")]
+        }
+    }
+
+    // ───────────────────────────── input ─────────────────────────────
+
+    fn key(&mut self, k: KeyEvent) -> Option<MenuResult> {
+        if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+            return Some(MenuResult::Exit);
+        }
+        self.message = None;
+        match std::mem::replace(&mut self.overlay, Overlay::None) {
+            Overlay::None => {}
+            Overlay::Confirm { message, action } => {
+                match k.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => return self.confirmed(action),
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {}
+                    _ => self.overlay = Overlay::Confirm { message, action },
+                }
+                return None;
+            }
+            Overlay::Rename { from, mut input, .. } => {
+                match k.code {
+                    KeyCode::Esc => {}
+                    KeyCode::Enter => {
+                        let new = input.text.trim().to_string();
+                        match session::rename(&from, &new) {
+                            Ok(()) => {
+                                self.flash(format!("renamed '{from}' → '{new}' ✿"), false);
+                                self.refresh();
+                            }
+                            Err(e) => self.overlay = Overlay::Rename { from, input, error: Some(e) },
+                        }
+                    }
+                    _ => {
+                        input.key(&k);
+                        self.overlay = Overlay::Rename { from, input, error: None };
+                    }
+                }
+                return None;
+            }
+        }
+        match self.screen {
+            Screen::Main => self.key_main(k),
+            Screen::Attach | Screen::Manage => self.key_list(k),
+            Screen::New => self.key_new(k),
+            Screen::Settings => self.key_settings(k),
+            Screen::Ssh => self.key_ssh(k),
+        }
+    }
+
+    fn confirmed(&mut self, action: ConfirmAction) -> Option<MenuResult> {
+        match action {
+            ConfirmAction::Kill(name) => match session::kill(&name) {
+                Ok(()) => {
+                    self.flash(format!("ended '{name}'"), false);
+                    std::thread::sleep(Duration::from_millis(80));
+                    self.refresh();
+                }
+                Err(e) => self.flash(e, true),
+            },
+            ConfirmAction::InstallSsh(sh) => match shell::install(&sh) {
+                Ok(p) => self.flash(format!("added to {} ✿ — log in again over SSH to see it", home_short(&p)), false),
+                Err(e) => self.flash(e, true),
+            },
+            ConfirmAction::UninstallSsh(sh) => match shell::uninstall(&sh) {
+                Ok(p) => self.flash(format!("removed from {}", home_short(&p)), false),
+                Err(e) => self.flash(e, true),
+            },
+            ConfirmAction::DiscardSettings => {
+                self.settings_dirty = false;
+                self.load_settings();
+                return self.leave_settings();
+            }
+        }
+        None
+    }
+
+    fn open_new(&mut self) {
+        self.form.error = None;
+        self.form.field = 0;
+        self.form.name = TextInput::new("");
+        self.screen = Screen::New;
+    }
+
+    fn key_main(&mut self, k: KeyEvent) -> Option<MenuResult> {
+        let choose = |app: &mut App, i: usize| -> Option<MenuResult> {
+            match i {
+                0 => app.open_new(),
+                1 => {
+                    app.refresh();
+                    if app.sessions.is_empty() {
+                        app.flash("no sessions yet — create one first ✿", false);
+                    } else if app.sessions.len() == 1 {
+                        return Some(MenuResult::Attach(app.sessions[0].name.clone()));
+                    } else {
+                        app.list_sel = 0;
+                        app.screen = Screen::Attach;
+                    }
+                }
+                2 => {
+                    app.refresh();
+                    app.list_sel = 0;
+                    app.screen = Screen::Manage;
+                }
+                3 => {
+                    app.load_settings();
+                    app.settings_sel = 0;
+                    app.screen = Screen::Settings;
+                }
+                _ => return Some(MenuResult::Exit),
+            }
+            None
+        };
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.main_sel = (self.main_sel + MAIN_ITEMS - 1) % MAIN_ITEMS,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.main_sel = (self.main_sel + 1) % MAIN_ITEMS,
+            KeyCode::Enter | KeyCode::Right => return choose(self, self.main_sel),
+            KeyCode::Char('n') => return choose(self, 0),
+            KeyCode::Char('a') => return choose(self, 1),
+            KeyCode::Char('m') => return choose(self, 2),
+            KeyCode::Char('s') => return choose(self, 3),
+            KeyCode::Char('q') | KeyCode::Esc => return Some(MenuResult::Exit),
+            _ => {}
+        }
+        None
+    }
+
+    fn key_list(&mut self, k: KeyEvent) -> Option<MenuResult> {
+        let n = self.sessions.len();
+        let manage = self.screen == Screen::Manage;
+        match k.code {
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('q') => self.screen = Screen::Main,
+            KeyCode::Up | KeyCode::Char('k') if n > 0 => self.list_sel = (self.list_sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Char('j') if n > 0 => self.list_sel = (self.list_sel + 1) % n,
+            KeyCode::Enter if n > 0 => return Some(MenuResult::Attach(self.sessions[self.list_sel].name.clone())),
+            KeyCode::Char('n') => self.open_new(),
+            KeyCode::Char('r') if manage && n > 0 => {
+                let from = self.sessions[self.list_sel].name.clone();
+                self.overlay = Overlay::Rename { input: TextInput::new(&from), from, error: None };
+            }
+            KeyCode::Char('x') | KeyCode::Char('d') | KeyCode::Delete if manage && n > 0 => {
+                let s = &self.sessions[self.list_sel];
+                let extra = if s.clients > 0 { " Someone is attached to it right now." } else { "" };
+                self.overlay = Overlay::Confirm {
+                    message: format!("End session '{}'? Its {} pane(s) will be stopped.{extra}", s.name, s.panes),
+                    action: ConfirmAction::Kill(s.name.clone()),
+                };
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn create_from_form(&mut self) -> Option<MenuResult> {
+        let taken: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
+        let name = match self.form.name.text.trim() {
+            "" => session::suggest_name(&taken),
+            n => n.to_string(),
+        };
+        if let Err(e) = session::validate_name(&name) {
+            self.form.error = Some(e);
+            self.form.field = 0;
+            return None;
+        }
+        if session::exists(&name) {
+            self.form.error = Some(format!("'{name}' already exists — pick another name"));
+            self.form.field = 0;
+            return None;
+        }
+        let dir = expand(self.form.dir.text.trim());
+        if !dir.is_dir() {
+            self.form.error = Some(format!("{} is not a directory", self.form.dir.text.trim()));
+            self.form.field = 1;
+            return None;
+        }
+        let layout = self.layouts[self.form.layout].clone();
+        match session::create(&name, &layout, Some(&dir)) {
+            Ok(()) => Some(MenuResult::Attach(name)),
+            Err(e) => {
+                self.form.error = Some(e);
+                None
+            }
+        }
+    }
+
+    fn key_new(&mut self, k: KeyEvent) -> Option<MenuResult> {
+        let nl = self.layouts.len();
+        match k.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Main;
+                return None;
+            }
+            KeyCode::Tab | KeyCode::Down => {
+                self.form.field = (self.form.field + 1) % 4;
+                return None;
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                self.form.field = (self.form.field + 3) % 4;
+                return None;
+            }
+            KeyCode::Enter => return self.create_from_form(),
+            _ => {}
+        }
+        self.form.error = None;
+        match self.form.field {
+            0 => self.form.name.key(&k),
+            1 => self.form.dir.key(&k),
+            2 => match k.code {
+                KeyCode::Left | KeyCode::Char('h') => self.form.layout = (self.form.layout + nl - 1) % nl,
+                KeyCode::Right | KeyCode::Char('l') => self.form.layout = (self.form.layout + 1) % nl,
+                KeyCode::Char(c @ '1'..='9') => {
+                    let i = c as usize - '1' as usize;
+                    if i < nl {
+                        self.form.layout = i;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        None
+    }
+
+    fn leave_settings(&mut self) -> Option<MenuResult> {
+        if self.settings_only {
+            return Some(MenuResult::Exit);
+        }
+        self.screen = Screen::Main;
+        None
+    }
+
+    fn key_settings(&mut self, k: KeyEvent) -> Option<MenuResult> {
+        let total = self.settings.len() + 2;
+        let direct = self.setting("Key style") == "direct";
+        let skip = |app: &App, i: usize| direct && app.settings.get(i).is_some_and(|s| s.label == "Prefix key");
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                if self.settings_dirty {
+                    self.overlay = Overlay::Confirm {
+                        message: "Leave without saving your changes?".into(),
+                        action: ConfirmAction::DiscardSettings,
+                    };
+                    return None;
+                }
+                return self.leave_settings();
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.settings_sel = (self.settings_sel + total - 1) % total;
+                if skip(self, self.settings_sel) {
+                    self.settings_sel -= 1;
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                self.settings_sel = (self.settings_sel + 1) % total;
+                if skip(self, self.settings_sel) {
+                    self.settings_sel += 1;
+                }
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') | KeyCode::Char(' ')
+                if self.settings_sel < self.settings.len() =>
+            {
+                let s = &mut self.settings[self.settings_sel];
+                let n = s.options.len();
+                s.index = if matches!(k.code, KeyCode::Left | KeyCode::Char('h')) {
+                    (s.index + n - 1) % n
+                } else {
+                    (s.index + 1) % n
+                };
+                self.settings_dirty = true;
+            }
+            KeyCode::Enter | KeyCode::Right if self.settings_sel == self.settings.len() => self.screen = Screen::Ssh,
+            KeyCode::Enter => self.save_settings(),
+            _ => {}
+        }
+        None
+    }
+
+    fn key_ssh(&mut self, k: KeyEvent) -> Option<MenuResult> {
+        const SHELLS: [&str; 3] = ["zsh", "bash", "fish"];
+        let cur = SHELLS.iter().position(|s| *s == self.ssh_shell).unwrap_or(0);
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Settings,
+            KeyCode::Left | KeyCode::Char('h') => self.ssh_shell = SHELLS[(cur + 2) % 3].into(),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => self.ssh_shell = SHELLS[(cur + 1) % 3].into(),
+            KeyCode::Char('i') | KeyCode::Enter if !shell::is_installed(&self.ssh_shell) => {
+                let rc = shell::rc_file(&self.ssh_shell).map(|p| home_short(&p)).unwrap_or_default();
+                self.overlay = Overlay::Confirm {
+                    message: format!("Add the lazy autostart snippet to {rc}? Nothing else in the file is changed."),
+                    action: ConfirmAction::InstallSsh(self.ssh_shell.clone()),
+                };
+            }
+            KeyCode::Char('u') if shell::is_installed(&self.ssh_shell) => {
+                let rc = shell::rc_file(&self.ssh_shell).map(|p| home_short(&p)).unwrap_or_default();
+                self.overlay = Overlay::Confirm {
+                    message: format!("Remove the lazy autostart snippet from {rc}?"),
+                    action: ConfirmAction::UninstallSsh(self.ssh_shell.clone()),
+                };
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+fn run(app: &mut App) -> Result<MenuResult, String> {
+    let guard = TermGuard::enter(false)?;
+    let writer = Writer { truecolor: app.cfg.truecolor() };
+    let mut prev: Option<Frame> = None;
+    let mut out = io::stdout();
+    let result = loop {
+        let (w, h) = crate::sys::term_size();
+        let mut f = Frame::new(w, h);
+        app.draw(&mut f);
+        let mut buf = Vec::new();
+        writer.diff(prev.as_ref(), &f, &mut buf);
+        let _ = out.write_all(&buf);
+        let _ = out.flush();
+        prev = Some(f);
+
+        // Refresh the session list every few seconds while idle.
+        match event::poll(Duration::from_secs(3)) {
+            Ok(true) => {}
+            Ok(false) => {
+                if matches!(app.screen, Screen::Main | Screen::Attach | Screen::Manage) {
+                    app.refresh();
+                }
+                continue;
+            }
+            Err(e) => break Err(e.to_string()),
+        }
+        match event::read() {
+            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => {
+                if let Some(r) = app.key(k) {
+                    break Ok(r);
+                }
+            }
+            Ok(Event::Resize(_, _)) => prev = None,
+            Ok(Event::Paste(text)) => {
+                let input = match (&mut app.overlay, app.screen, app.form.field) {
+                    (Overlay::Rename { input, .. }, _, _) => Some(input),
+                    (Overlay::None, Screen::New, 0) => Some(&mut app.form.name),
+                    (Overlay::None, Screen::New, 1) => Some(&mut app.form.dir),
+                    _ => None,
+                };
+                if let Some(i) = input {
+                    for c in text.chars().filter(|c| !c.is_control()) {
+                        i.insert(c);
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => break Err(e.to_string()),
+        }
+    };
+    drop(guard);
+    result
+}
+
+pub fn run_menu(cfg: Config, autostart: bool) -> Result<MenuResult, String> {
+    let mut app = App::new(cfg, autostart, false);
+    run(&mut app)
+}
+
+pub fn run_settings(cfg: Config) -> Result<(), String> {
+    let mut app = App::new(cfg, false, true);
+    run(&mut app).map(|_| ())
+}
