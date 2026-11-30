@@ -79,14 +79,20 @@ type Target = Arc<Mutex<Option<UnixStream>>>;
 
 /// Attach to `name` and print the goodbye line afterwards (CLI use).
 pub fn attach_loop(name: &str) -> Result<ExitCode, String> {
-    let msg = attach(name)?;
-    println!("{msg}");
+    let end = attach(name)?;
+    println!("{}", end.message);
     Ok(ExitCode::SUCCESS)
 }
 
+/// How an attach ended.
+pub struct Ending {
+    pub message: String,
+    /// The session itself ended (its last shell exited), not just detached.
+    pub session_over: bool,
+}
+
 /// Attach to `name`, following session switches, until detached or ended.
-/// Returns a short message saying how it ended.
-pub fn attach(name: &str) -> Result<String, String> {
+pub fn attach(name: &str) -> Result<Ending, String> {
     let cfg = Config::load_or_default();
     let truecolor = cfg.truecolor();
     let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
@@ -106,8 +112,15 @@ pub fn attach(name: &str) -> Result<String, String> {
     let result = loop {
         match attach_once(&name, &target, truecolor, ssh) {
             Ok(Outcome::Switch(next)) => name = next,
-            Ok(Outcome::Detached) => break Ok(format!("✿ detached from '{name}' — come back with: lazy {name}")),
-            Ok(Outcome::Exited) => break Ok(format!("✿ session '{name}' ended. See you! ✿")),
+            Ok(Outcome::Detached) => {
+                break Ok(Ending {
+                    message: format!("✿ detached from '{name}' — come back with: lazy {name}"),
+                    session_over: false,
+                });
+            }
+            Ok(Outcome::Exited) => {
+                break Ok(Ending { message: format!("✿ session '{name}' ended. See you! ✿"), session_over: true });
+            }
             Ok(Outcome::Lost) => break Err(format!("lost the connection to session '{name}'")),
             Err(e) => break Err(e),
         }

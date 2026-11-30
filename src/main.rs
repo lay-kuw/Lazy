@@ -119,16 +119,19 @@ fn run(cmd: Command) -> Result<ExitCode, String> {
             // comes back to the menu. Exit code 0 means "log out" to the shell
             // snippet; SHELL_EXIT means "stay in a plain shell".
             let mut note = None;
+            let mut exit_next = false;
             loop {
                 let cfg = config::Config::load()?;
-                match tui::run_menu(cfg, autostart, note.take())? {
+                match tui::run_menu(cfg, autostart, note.take(), exit_next)? {
                     tui::MenuResult::Attach(name) => {
-                        let msg = client::attach(&name)?;
+                        let end = client::attach(&name)?;
                         if !autostart {
-                            println!("{msg}");
+                            println!("{}", end.message);
                             return Ok(ExitCode::SUCCESS);
                         }
-                        note = Some(msg.trim_start_matches("✿ ").to_string());
+                        // Left with `exit`? Then logging out is the likely next step.
+                        exit_next = end.session_over;
+                        note = Some(end.message.trim_start_matches("✿ ").to_string());
                     }
                     tui::MenuResult::Exit => return Ok(ExitCode::SUCCESS),
                     tui::MenuResult::Shell => return Ok(ExitCode::from(SHELL_EXIT)),

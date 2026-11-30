@@ -1496,10 +1496,15 @@ fn run(app: &mut App) -> Result<MenuResult, String> {
     result
 }
 
-pub fn run_menu(cfg: Config, autostart: bool, note: Option<String>) -> Result<MenuResult, String> {
+/// `exit_selected`: start with the cursor on Exit (after leaving a session
+/// with `exit`).
+pub fn run_menu(cfg: Config, autostart: bool, note: Option<String>, exit_selected: bool) -> Result<MenuResult, String> {
     let mut app = App::new(cfg, autostart, false);
     if let Some(n) = note {
         app.flash(n, false);
+    }
+    if exit_selected {
+        app.main_sel = MAIN_ITEMS - 1;
     }
     run(&mut app)
 }
