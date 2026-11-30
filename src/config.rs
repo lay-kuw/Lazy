@@ -85,6 +85,9 @@ pub struct Ui {
     pub hints_popup: bool,
     /// The little symbol used for the logo and the pane icons (see `theme::SYMBOLS`).
     pub symbol: String,
+    /// Removed in 0.1 (tabs are always flat); still accepted so old configs load.
+    #[serde(default, skip_serializing)]
+    pub tab_style: Option<toml::Value>,
 }
 
 impl Default for Ui {
@@ -98,6 +101,7 @@ impl Default for Ui {
             truecolor: "auto".into(),
             hints_popup: true,
             symbol: "flower".into(),
+            tab_style: None,
         }
     }
 }
@@ -566,6 +570,11 @@ mod tests {
         assert!(e.contains("bordr"), "{e}");
         let e = Config::parse("[theme.colors]\naccent = \"#zzz\"\n").unwrap_err();
         assert!(e.contains("accent"), "{e}");
+    }
+
+    #[test]
+    fn removed_keys_still_load() {
+        Config::parse("[ui]\ntab_style = \"round\"\n").unwrap();
     }
 
     #[test]
