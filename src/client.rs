@@ -4,7 +4,9 @@
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
 
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange,
@@ -75,53 +77,55 @@ enum Outcome {
 
 type Target = Arc<Mutex<Option<UnixStream>>>;
 
-/// Attach to `name`, following session switches, until detached or ended.
+/// Attach to `name` and print the goodbye line afterwards (CLI use).
 pub fn attach_loop(name: &str) -> Result<ExitCode, String> {
+    let msg = attach(name)?;
+    println!("{msg}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Attach to `name`, following session switches, until detached or ended.
+/// Returns a short message saying how it ended.
+pub fn attach(name: &str) -> Result<String, String> {
     let cfg = Config::load_or_default();
     let truecolor = cfg.truecolor();
     let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
     let guard = TermGuard::enter(cfg.general.mouse)?;
 
     let target: Target = Arc::new(Mutex::new(None));
-    {
-        let target = target.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let input = {
+        let (target, stop) = (target.clone(), stop.clone());
         std::thread::Builder::new()
             .name("input".into())
-            .spawn(move || input_loop(target))
-            .map_err(|e| e.to_string())?;
-    }
+            .spawn(move || input_loop(target, stop))
+            .map_err(|e| e.to_string())?
+    };
 
     let mut name = name.to_string();
-    loop {
+    let result = loop {
         match attach_once(&name, &target, truecolor, ssh) {
-            Ok(Outcome::Switch(next)) => {
-                name = next;
-                continue;
-            }
-            Ok(Outcome::Detached) => {
-                drop(guard);
-                println!("✿ detached from '{name}' — come back with: lazy {name}");
-                return Ok(ExitCode::SUCCESS);
-            }
-            Ok(Outcome::Exited) => {
-                drop(guard);
-                println!("✿ session '{name}' ended. See you! ✿");
-                return Ok(ExitCode::SUCCESS);
-            }
-            Ok(Outcome::Lost) => {
-                drop(guard);
-                return Err(format!("lost the connection to session '{name}'"));
-            }
-            Err(e) => {
-                drop(guard);
-                return Err(e);
-            }
+            Ok(Outcome::Switch(next)) => name = next,
+            Ok(Outcome::Detached) => break Ok(format!("✿ detached from '{name}' — come back with: lazy {name}")),
+            Ok(Outcome::Exited) => break Ok(format!("✿ session '{name}' ended. See you! ✿")),
+            Ok(Outcome::Lost) => break Err(format!("lost the connection to session '{name}'")),
+            Err(e) => break Err(e),
         }
-    }
+    };
+    // Stop reading the keyboard so a menu can take over again.
+    stop.store(true, Ordering::Relaxed);
+    let _ = input.join();
+    drop(guard);
+    result
 }
 
-fn input_loop(target: Target) {
-    loop {
+fn input_loop(target: Target, stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::Relaxed) {
+        match crossterm::event::poll(Duration::from_millis(50)) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => return,
+        }
         let ev = match crossterm::event::read() {
             Ok(ev) => ev,
             Err(_) => return,

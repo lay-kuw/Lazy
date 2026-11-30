@@ -185,9 +185,12 @@ impl Server {
                 f.draw_box(*r, &b, st);
                 if let Some(p) = self.panes.get(id) {
                     let icon = self.pane_icon(n);
+                    // While scrolled back the badge needs the room: icon only.
+                    let scrolled =
+                        p.term.grid().display_offset() > 0 || (is_active && matches!(self.mode, Mode::Scroll));
                     let label = if resizing && is_active {
                         " ←↓↑→ resize ".to_string()
-                    } else if p.title.is_empty() {
+                    } else if p.title.is_empty() || scrolled {
                         format!(" {icon} ")
                     } else {
                         format!(" {icon} {} ", truncate(&p.title, r.w.saturating_sub(10)))
@@ -198,7 +201,7 @@ impl Server {
                         Style::fg(th.muted)
                     };
                     f.text(r.x + 2, r.y, &label, ts, r.right().saturating_sub(2));
-                    self.scroll_badge(&mut f, p, Rect::new(r.x, r.y, r.w.saturating_sub(2), 1), is_active);
+                    self.scroll_badge(&mut f, p, *r, true, is_active);
                 }
             }
         } else {
@@ -208,7 +211,7 @@ impl Server {
             }
             for (id, r) in &rects {
                 if let Some(p) = self.panes.get(id) {
-                    self.scroll_badge(&mut f, p, Rect::new(r.x, r.y, r.w, 1), *id == active);
+                    self.scroll_badge(&mut f, p, *r, false, *id == active);
                 }
             }
         }
@@ -235,18 +238,46 @@ impl Server {
     }
 
     /// "↑ 12/340" in the top right corner when a pane is scrolled back.
-    fn scroll_badge(&self, f: &mut Frame, p: &Pane, top: Rect, active: bool) {
+    /// While a pane looks back in history: a scrollbar down its right edge
+    /// (on the frame when there is one) and a little badge in the top right.
+    fn scroll_badge(&self, f: &mut Frame, p: &Pane, outer: Rect, framed: bool, active: bool) {
         let off = p.term.grid().display_offset();
         let in_scroll = active && matches!(self.mode, Mode::Scroll);
         if off == 0 && !in_scroll {
             return;
         }
-        let hist = p.term.grid().history_size();
-        let label = if in_scroll { format!(" scroll {off}/{hist} ") } else { format!(" ↑ {off}/{hist} ") };
+        let th = &self.res.theme;
+        let hist = p.term.grid().history_size().max(1);
+
+        // Scrollbar: the track spans the pane's rows; the thumb shows where we are.
+        let (y0, y1) = if framed { (outer.y + 1, outer.bottom().saturating_sub(1)) } else { (outer.y, outer.bottom()) };
+        let x = outer.right().saturating_sub(1);
+        let rows = y1.saturating_sub(y0) as usize;
+        if rows >= 3 {
+            let total = hist + rows;
+            let thumb = (rows * rows / total).clamp(1, rows);
+            let top = (hist - off.min(hist)) * (rows - thumb) / hist;
+            for i in 0..rows {
+                let on = i >= top && i < top + thumb;
+                let (ch, st) = if on {
+                    ('┃', Style::fg(th.accent3).bold())
+                } else {
+                    ('│', Style::fg(if framed { th.border_inactive } else { th.muted }))
+                };
+                f.put(x, y0 + i as u16, ch, st);
+            }
+        }
+
+        // Badge.
+        let label = if in_scroll {
+            format!(" {} scroll · {off} up ", self.res.icons.logo)
+        } else {
+            format!(" ↑ {off} lines up ")
+        };
         let w = str_width(&label);
-        if top.w > w + 4 {
-            let th = &self.res.theme;
-            f.text(top.right() - w - 1, top.y, &label, Style::new(th.selected_fg, th.accent3).bold(), top.right());
+        let right = if framed { outer.right().saturating_sub(3) } else { outer.right().saturating_sub(2) };
+        if right > outer.x + w + 4 {
+            f.text(right - w, outer.y, &label, Style::new(th.selected_fg, th.accent3).bold(), right);
         }
     }
 
@@ -335,9 +366,15 @@ impl Server {
             "host" => vec![span(iconic(ic.host, &self.host), plain)],
             "user" => vec![span(iconic(ic.user, &self.user), plain)],
             "time" => {
-                let t = crate::sys::strftime(crate::sys::now(), &self.cfg.status_bar.time_format);
+                // With the date on too, both sit together after the clock: ◷ 11/30 12:34
+                let now = crate::sys::now();
+                let mut t = crate::sys::strftime(now, &self.cfg.status_bar.time_format);
+                if self.module_on("date") {
+                    t = format!("{} {t}", crate::sys::strftime(now, "%m/%d"));
+                }
                 vec![span(iconic(ic.clock, &t), plain)]
             }
+            "date" if self.module_on("time") => vec![],
             "date" => vec![span(crate::sys::strftime(crate::sys::now(), "%m/%d"), plain)],
             "ssh" if self.ssh => vec![span(
                 if ic.ssh == "ssh" { "ssh".to_string() } else { iconic(ic.ssh, "ssh") },
@@ -420,6 +457,11 @@ impl Server {
                 None => vec![],
             },
         }
+    }
+
+    fn module_on(&self, m: &str) -> bool {
+        let sb = &self.cfg.status_bar;
+        sb.left.iter().chain(&sb.center).chain(&sb.right).any(|x| x == m)
     }
 
     fn modules(&self, names: &[String]) -> Vec<Vec<Span>> {

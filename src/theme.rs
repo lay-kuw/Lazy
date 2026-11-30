@@ -405,9 +405,9 @@ impl Icons {
                 dot_on: "●",
                 dot_off: "○",
                 new: "✚",
-                attach: "⇢",
-                settings: "⚙",
-                exit: "⏻",
+                attach: "➜",
+                settings: "✎",
+                exit: "✕",
             },
             IconSet::Ascii => Icons {
                 logo: "*",

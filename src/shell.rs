@@ -25,11 +25,11 @@ pub fn detect() -> String {
 pub fn snippet(shell: &str) -> Result<String, String> {
     let posix = format!(
         "{MARK_BEGIN}
-# Show the lazy session menu on interactive SSH logins.
-# Skip once with: LAZY_NO_AUTOSTART=1 (or choose \"Continue without lazy\").
+# Show the lazy session menu on interactive SSH logins; leaving lazy logs out.
+# Press ! in the menu for a plain shell, or log in with LAZY_NO_AUTOSTART=1.
 if [ -n \"$SSH_TTY\" ] && [ -z \"$LAZY\" ] && [ -z \"$LAZY_NO_AUTOSTART\" ] && [ -t 0 ] && [ -t 1 ]; then
   case $- in
-    *i*) command -v lazy >/dev/null 2>&1 && lazy --autostart ;;
+    *i*) command -v lazy >/dev/null 2>&1 && lazy --autostart && exit ;;
   esac
 fi
 {MARK_END}
@@ -39,9 +39,9 @@ fi
         "bash" | "zsh" | "sh" => Ok(posix),
         "fish" => Ok(format!(
             "{MARK_BEGIN}
-# Show the lazy session menu on interactive SSH logins.
+# Show the lazy session menu on interactive SSH logins; leaving lazy logs out.
 if status is-interactive; and set -q SSH_TTY; and not set -q LAZY; and not set -q LAZY_NO_AUTOSTART; and isatty stdin; and isatty stdout
-    command -q lazy; and lazy --autostart
+    command -q lazy; and lazy --autostart; and exit
 end
 {MARK_END}
 "
@@ -67,6 +67,12 @@ pub fn rc_file(shell: &str) -> Option<PathBuf> {
     })
 }
 
+/// Installed, and the same as the snippet this version would write.
+pub fn is_current(shell: &str) -> bool {
+    let (Some(p), Ok(snip)) = (rc_file(shell), snippet(shell)) else { return false };
+    fs::read_to_string(p).is_ok_and(|t| t.contains(&snip))
+}
+
 pub fn is_installed(shell: &str) -> bool {
     rc_file(shell).and_then(|p| fs::read_to_string(p).ok()).is_some_and(|t| t.contains(MARK_BEGIN))
 }
@@ -76,8 +82,9 @@ pub fn install(shell: &str) -> Result<PathBuf, String> {
     let path = rc_file(shell).ok_or("unknown shell")?;
     let snip = snippet(shell)?;
     let mut text = fs::read_to_string(&path).unwrap_or_default();
+    // An older snippet is replaced by the current one.
     if text.contains(MARK_BEGIN) {
-        return Ok(path);
+        text = strip_block(&text);
     }
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;

@@ -338,6 +338,8 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     f.fill(r, Style::new(th.status_fg, th.status_bg));
     let plain = Style::new(th.status_fg, th.status_bg);
     let iconic = |i: &str, t: &str| if i.is_empty() { t.to_string() } else { format!("{i} {t}") };
+    let sb = &cfg.status_bar;
+    let on = |m: &str| sb.left.iter().chain(&sb.center).chain(&sb.right).any(|x| x == m);
     let sample = |m: &str| -> Vec<(String, Style)> {
         match m {
             "logo" if cfg.ui.logo => vec![(ic.logo.into(), Style::new(th.accent, th.status_bg).bold())],
@@ -374,7 +376,9 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
             "load" => vec![(if ic.load.is_empty() { "load 0.42".into() } else { iconic(ic.load, "0.42") }, plain)],
             "mem" => vec![(if ic.mem.is_empty() { "mem 38%".into() } else { iconic(ic.mem, "38%") }, plain)],
             "battery" => vec![(if ic.load.is_empty() { "bat 80%".into() } else { "\u{f240} 80%".into() }, plain)],
+            "date" if on("time") => vec![],
             "date" => vec![("11/30".into(), plain)],
+            "time" if on("date") => vec![(iconic(ic.clock, "11/30 12:34"), plain)],
             "time" => vec![(iconic(ic.clock, "12:34"), plain)],
             "text" => vec![(
                 if cfg.status_bar.text.is_empty() { "hello ✿".into() } else { cfg.status_bar.text.clone() },
@@ -397,7 +401,6 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
         out
     };
     let width = |v: &[(String, Style)]| v.iter().map(|(t, _)| str_width(t)).sum::<u16>();
-    let sb = &cfg.status_bar;
     let (left, center, right) = (side(&sb.left), side(&sb.center), side(&sb.right));
     let mut x = r.x + 1;
     for (t, st) in &left {

@@ -21,6 +21,10 @@ use cli::Command;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// `lazy --autostart` exit code for "continue in a plain shell"; anything
+/// non-zero keeps the shell, 0 logs out.
+const SHELL_EXIT: u8 = 3;
+
 fn main() -> ExitCode {
     let cmd = match cli::parse() {
         Ok(cmd) => cmd,
@@ -104,15 +108,30 @@ fn run(cmd: Command) -> Result<ExitCode, String> {
         }
         Command::Menu { autostart } => {
             if autostart && (std::env::var_os("LAZY").is_some() || !sys::is_tty()) {
-                // Never nest, never disturb non-interactive logins.
-                return Ok(ExitCode::SUCCESS);
+                // Never nest, never disturb non-interactive logins — and never
+                // return 0 here, which the shell snippet reads as "log out".
+                return Ok(ExitCode::from(SHELL_EXIT));
             }
             guard_nested()?;
             guard_tty()?;
-            let cfg = config::Config::load()?;
-            match tui::run_menu(cfg, autostart)? {
-                tui::MenuResult::Attach(name) => client::attach_loop(&name),
-                tui::MenuResult::Exit => Ok(ExitCode::SUCCESS),
+            // With autostart lazy stays in front: detaching or ending a session
+            // comes back to the menu. Exit code 0 means "log out" to the shell
+            // snippet; SHELL_EXIT means "stay in a plain shell".
+            let mut note = None;
+            loop {
+                let cfg = config::Config::load()?;
+                match tui::run_menu(cfg, autostart, note.take())? {
+                    tui::MenuResult::Attach(name) => {
+                        let msg = client::attach(&name)?;
+                        if !autostart {
+                            println!("{msg}");
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                        note = Some(msg.trim_start_matches("✿ ").to_string());
+                    }
+                    tui::MenuResult::Exit => return Ok(ExitCode::SUCCESS),
+                    tui::MenuResult::Shell => return Ok(ExitCode::from(SHELL_EXIT)),
+                }
             }
         }
         Command::Open(name) => {

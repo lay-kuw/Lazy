@@ -149,7 +149,7 @@ pub fn module_label(m: &str) -> &'static str {
         "battery" => "battery",
         "date" => "date",
         "time" => "time",
-        "text" => "your text",
+        "text" => "custom text",
         _ => "",
     }
 }

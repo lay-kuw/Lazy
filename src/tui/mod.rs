@@ -25,6 +25,8 @@ use widgets::TextInput;
 pub enum MenuResult {
     Attach(String),
     Exit,
+    /// Autostart only: leave lazy for a plain shell (instead of logging out).
+    Shell,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,14 +72,27 @@ struct StatusEdit {
     position: usize,
     modules: Vec<(&'static str, Option<Side>)>,
     sel: usize,
+    /// Shown by the "text" module.
+    text: String,
 }
 
 const POSITIONS: [&str; 3] = ["bottom", "top", "hidden"];
 
 enum Overlay {
     None,
-    Confirm { message: String, action: ConfirmAction },
-    Rename { from: String, input: TextInput, error: Option<String> },
+    Confirm {
+        message: String,
+        action: ConfirmAction,
+    },
+    Rename {
+        from: String,
+        input: TextInput,
+        error: Option<String>,
+    },
+    /// Editing the status bar's custom text.
+    StatusText {
+        input: TextInput,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -187,7 +202,7 @@ impl App {
             settings: Vec::new(),
             settings_sel: 0,
             settings_dirty: false,
-            status: StatusEdit { position: 0, modules: Vec::new(), sel: 0 },
+            status: StatusEdit { position: 0, modules: Vec::new(), sel: 0, text: String::new() },
             ssh_shell: shell::detect(),
             message: None,
             layouts,
@@ -259,6 +274,7 @@ impl App {
             },
             modules: crate::config::STATUS_MODULES.iter().map(|m| (*m, place(m))).collect(),
             sel: 0,
+            text: sb.text.clone(),
         };
     }
 
@@ -282,6 +298,7 @@ impl App {
         c.general.mouse = self.setting("Mouse") == "on";
         let st = &self.status;
         c.status_bar.show = st.position != 2;
+        c.status_bar.text = st.text.clone();
         if st.position != 2 {
             c.status_bar.position = POSITIONS[st.position].into();
         }
@@ -316,6 +333,7 @@ impl App {
             ("status_bar", "left", arr(&c.status_bar.left)),
             ("status_bar", "center", arr(&c.status_bar.center)),
             ("status_bar", "right", arr(&c.status_bar.right)),
+            ("status_bar", "text", s(&c.status_bar.text)),
             ("status_bar", "position", s(&c.status_bar.position)),
             ("keys", "style", s(&c.keys.style)),
             ("keys", "prefix", s(&c.keys.prefix)),
@@ -370,6 +388,10 @@ impl App {
                 widgets::prompt(f, &res, &format!("Rename '{from}'"), input, error.as_deref());
                 vec![("⏎", "rename"), ("esc", "cancel")]
             }
+            Overlay::StatusText { input } => {
+                widgets::prompt(f, &res, "Status bar text", input, None);
+                vec![("⏎", "ok"), ("esc", "cancel")]
+            }
         };
         let bar = widgets::hint_bar(f, &res, &hints, self.message.as_ref().map(|(m, e)| (m.as_str(), *e)));
         for (r, label) in bar {
@@ -420,7 +442,7 @@ impl App {
         } else {
             format!("Attach  ({n} session{})", if n == 1 { "" } else { "s" })
         };
-        let exit_label = if self.autostart { "Continue without lazy" } else { "Exit" };
+        let exit_label = if self.autostart { "Exit  (log out)" } else { "Exit" };
         let items: [(&str, String, &str); MAIN_ITEMS] = [
             (ic.new, "Create".into(), "n"),
             (ic.attach, attach_label, "a"),
@@ -464,7 +486,11 @@ impl App {
                 inner.right(),
             );
         }
-        vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "sessions"), ("s", "settings"), ("q", "quit")]
+        if self.autostart {
+            vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "sessions"), ("!", "shell"), ("q", "log out")]
+        } else {
+            vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "sessions"), ("s", "settings"), ("q", "quit")]
+        }
     }
 
     fn draw_list(&self, f: &mut Frame, res: &Resolved, title: &str, manage: bool) -> Vec<(&'static str, &'static str)> {
@@ -651,7 +677,15 @@ impl App {
                 let (m, side) = st.modules[i - 1];
                 let check = if side.is_some() { "[✓]" } else { "[ ]" };
                 let label = format!("{check} {}", crate::config::module_label(m));
-                let v = side.map(|s| format!("‹ {} ›", s.name())).unwrap_or_default();
+                let mut v = side.map(|s| format!("‹ {} ›", s.name())).unwrap_or_default();
+                if m == "text" {
+                    let t = if st.text.is_empty() {
+                        "⏎ to write".to_string()
+                    } else {
+                        format!("\u{201c}{}\u{201d}", truncate(&st.text, 14))
+                    };
+                    v = if v.is_empty() { t } else { format!("{v} {t}") };
+                }
                 widgets::setting_row_at(f, res, r, &label, &v, sel, side.is_none(), 34);
             }
             self.hit(r, Hit::Status(i));
@@ -666,6 +700,8 @@ impl App {
         }
         if st.sel == 0 {
             vec![("↑↓", "move"), ("←→", "position"), ("esc", "back")]
+        } else if st.modules[st.sel - 1].0 == "text" {
+            vec![("↑↓", "move"), ("space", "on/off"), ("⏎", "write text"), ("←→", "left/center/right"), ("esc", "back")]
         } else {
             vec![("↑↓", "move"), ("space", "on/off"), ("←→", "left/center/right"), ("esc", "back")]
         }
@@ -683,6 +719,7 @@ impl App {
         for line in [
             "Show this menu automatically when you log in over SSH.",
             "Only interactive logins: scp, sftp, rsync and `ssh host cmd` are never touched.",
+            "Leaving lazy logs you out; press ! in the menu for a plain shell.",
         ] {
             for l in crate::render::wrap(line, inner.w) {
                 f.text(inner.x, y, &l, normal, inner.right());
@@ -702,7 +739,13 @@ impl App {
         );
         y += 1;
         f.text(inner.x, y, "Status", normal, inner.right());
-        let (st, sc) = if installed { ("enabled ✿", th.accent3) } else { ("not enabled", th.muted) };
+        let (st, sc) = if !installed {
+            ("not enabled", th.muted)
+        } else if shell::is_current(&self.ssh_shell) {
+            ("enabled ✿", th.accent3)
+        } else {
+            ("enabled (older snippet — press i to update)", th.warning)
+        };
         f.text(inner.x + 10, y, st, Style::new(sc, th.menu_bg).bold(), inner.right());
         y += 2;
         f.text(inner.x, y, "The snippet (you can also add it by hand):", muted, inner.right());
@@ -722,7 +765,11 @@ impl App {
             y += 1;
         }
         if installed {
-            vec![("←→", "shell"), ("u", "remove from rc"), ("esc", "back")]
+            if shell::is_current(&self.ssh_shell) {
+                vec![("←→", "shell"), ("u", "remove from rc"), ("esc", "back")]
+            } else {
+                vec![("←→", "shell"), ("i", "update"), ("u", "remove from rc"), ("esc", "back")]
+            }
         } else {
             vec![("←→", "shell"), ("i", "add to rc"), ("esc", "back")]
         }
@@ -736,7 +783,7 @@ impl App {
         }
         self.message = None;
         // Backspace goes back like Esc, except where it edits text.
-        let typing = matches!(self.overlay, Overlay::Rename { .. })
+        let typing = matches!(self.overlay, Overlay::Rename { .. } | Overlay::StatusText { .. })
             || (matches!(self.overlay, Overlay::None) && self.screen == Screen::New && self.form.field < 2);
         let top = matches!(self.overlay, Overlay::None) && self.screen == Screen::Main;
         let k = if k.code == KeyCode::Backspace && !typing && !top {
@@ -751,6 +798,25 @@ impl App {
                     KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => return self.confirmed(action),
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {}
                     _ => self.overlay = Overlay::Confirm { message, action },
+                }
+                return None;
+            }
+            Overlay::StatusText { mut input } => {
+                match k.code {
+                    KeyCode::Esc => {}
+                    KeyCode::Enter => {
+                        self.status.text = input.text.trim().to_string();
+                        if let Some(row) = self.status.modules.iter_mut().find(|(m, _)| *m == "text") {
+                            if row.1.is_none() && !self.status.text.is_empty() {
+                                row.1 = Some(Side::Right);
+                            }
+                        }
+                        self.settings_dirty = true;
+                    }
+                    _ => {
+                        input.key(&k);
+                        self.overlay = Overlay::StatusText { input };
+                    }
                 }
                 return None;
             }
@@ -849,6 +915,7 @@ impl App {
             KeyCode::Char('a') | KeyCode::Char('m') => return choose(self, 1),
             KeyCode::Char('s') => return choose(self, 2),
             KeyCode::Char('q') | KeyCode::Esc => return Some(MenuResult::Exit),
+            KeyCode::Char('!') if self.autostart => return Some(MenuResult::Shell),
             _ => {}
         }
         None
@@ -1025,6 +1092,10 @@ impl App {
                 }
                 self.settings_dirty = true;
             }
+            KeyCode::Enter if st.sel > 0 && st.modules[st.sel - 1].0 == "text" => {
+                let input = TextInput::new(&st.text);
+                self.overlay = Overlay::StatusText { input };
+            }
             KeyCode::Char(' ') | KeyCode::Enter => {
                 if st.sel == 0 {
                     st.position = (st.position + 1) % 3;
@@ -1050,7 +1121,7 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Settings,
             KeyCode::Left | KeyCode::Char('h') => self.ssh_shell = SHELLS[(cur + 2) % 3].into(),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => self.ssh_shell = SHELLS[(cur + 1) % 3].into(),
-            KeyCode::Char('i') | KeyCode::Enter if !shell::is_installed(&self.ssh_shell) => {
+            KeyCode::Char('i') | KeyCode::Enter if !shell::is_current(&self.ssh_shell) => {
                 let rc = shell::rc_file(&self.ssh_shell).map(|p| home_short(&p)).unwrap_or_default();
                 self.overlay = Overlay::Confirm {
                     message: format!("Add the lazy autostart snippet to {rc}? Nothing else in the file is changed."),
@@ -1179,7 +1250,7 @@ fn run(app: &mut App) -> Result<MenuResult, String> {
             }
             Ok(Event::Paste(text)) => {
                 let input = match (&mut app.overlay, app.screen, app.form.field) {
-                    (Overlay::Rename { input, .. }, _, _) => Some(input),
+                    (Overlay::Rename { input, .. } | Overlay::StatusText { input }, _, _) => Some(input),
                     (Overlay::None, Screen::New, 0) => Some(&mut app.form.name),
                     (Overlay::None, Screen::New, 1) => Some(&mut app.form.dir),
                     _ => None,
@@ -1198,8 +1269,11 @@ fn run(app: &mut App) -> Result<MenuResult, String> {
     result
 }
 
-pub fn run_menu(cfg: Config, autostart: bool) -> Result<MenuResult, String> {
+pub fn run_menu(cfg: Config, autostart: bool, note: Option<String>) -> Result<MenuResult, String> {
     let mut app = App::new(cfg, autostart, false);
+    if let Some(n) = note {
+        app.flash(n, false);
+    }
     run(&mut app)
 }
 
