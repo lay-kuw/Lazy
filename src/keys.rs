@@ -13,10 +13,35 @@ pub struct Combo {
 
 const MODS: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT).union(KeyModifiers::SHIFT);
 
+/// Map full-width (IME) characters to the half-width keys they came from,
+/// so lazy's own keys work while a Japanese input method is on.
+pub fn halfwidth(c: char) -> char {
+    match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        '\u{3000}' => ' ',
+        'ー' => '-',
+        '、' => ',',
+        '。' => '.',
+        '「' => '[',
+        '」' => ']',
+        '・' => '/',
+        '￥' => '\\',
+        _ => c,
+    }
+}
+
+/// The same key event with full-width characters folded to half-width.
+pub fn halfwidth_key(mut ev: KeyEvent) -> KeyEvent {
+    if let KeyCode::Char(c) = ev.code {
+        ev.code = KeyCode::Char(halfwidth(c));
+    }
+    ev
+}
+
 impl Combo {
     pub fn from_event(ev: &KeyEvent) -> Combo {
         let mut mods = ev.modifiers & MODS;
-        let mut code = ev.code;
+        let mut code = halfwidth_key(*ev).code;
         if let KeyCode::Char(c) = code {
             // The character already carries shift ('A', '|', '?').
             mods.remove(KeyModifiers::SHIFT);
@@ -154,6 +179,10 @@ pub enum Action {
     FocusUp,
     FocusDown,
     FocusNext,
+    /// Choose a pane with the arrow keys, Enter to focus it.
+    PickPane,
+    /// Choose a tab with the arrow keys, Enter to switch to it.
+    PickTab,
     ResizeLeft,
     ResizeRight,
     ResizeUp,
@@ -189,6 +218,8 @@ impl Action {
             "focus-up" => FocusUp,
             "focus-down" => FocusDown,
             "focus-next" => FocusNext,
+            "move-pane" | "pick-pane" => PickPane,
+            "move-tab" | "pick-tab" => PickTab,
             "resize-left" => ResizeLeft,
             "resize-right" => ResizeRight,
             "resize-up" => ResizeUp,
@@ -233,6 +264,8 @@ impl Action {
             FocusUp => "focus ↑".into(),
             FocusDown => "focus ↓".into(),
             FocusNext => "next pane".into(),
+            PickPane => "move pane".into(),
+            PickTab => "move tab".into(),
             ResizeLeft => "resize ←".into(),
             ResizeRight => "resize →".into(),
             ResizeUp => "resize ↑".into(),
@@ -266,7 +299,8 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("l", "focus-right"),
     ("k", "focus-up"),
     ("j", "focus-down"),
-    ("o", "focus-next"),
+    ("o", "move-pane"),
+    ("Tab", "move-tab"),
     ("z", "zoom"),
     ("r", "resize-mode"),
     ("t", "new-tab"),
@@ -302,7 +336,8 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("Alt+Right", "focus-right"),
     ("Alt+Up", "focus-up"),
     ("Alt+Down", "focus-down"),
-    ("Alt+o", "focus-next"),
+    ("Alt+o", "move-pane"),
+    ("Alt+g", "move-tab"),
     ("Alt+Shift+Left", "resize-left"),
     ("Alt+Shift+Right", "resize-right"),
     ("Alt+Shift+Up", "resize-up"),
@@ -598,6 +633,17 @@ mod tests {
         assert_eq!(Combo::from_event(&ev), Combo::parse("Alt+?").unwrap());
         let ev = key(KeyCode::Char('A'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
         assert_eq!(Combo::from_event(&ev), Combo::parse("Ctrl+a").unwrap());
+    }
+
+    #[test]
+    fn fullwidth_keys_fold() {
+        assert_eq!(halfwidth('ｘ'), 'x');
+        assert_eq!(halfwidth('｜'), '|');
+        assert_eq!(halfwidth('ー'), '-');
+        assert_eq!(halfwidth('？'), '?');
+        assert_eq!(halfwidth('あ'), 'あ');
+        let ev = key(KeyCode::Char('ｔ'), KeyModifiers::NONE);
+        assert_eq!(Combo::from_event(&ev), Combo::parse("t").unwrap());
     }
 
     #[test]

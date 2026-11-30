@@ -111,7 +111,8 @@ pick an entry with the arrow keys and press `Enter`, or press its key:
 | `-` | split ↓ | `n` / `p` | next / previous tab |
 | `x` | close pane | `1`–`9` | go to tab |
 | `hjkl` | move focus | `,` | rename tab |
-| `o` | next pane | `w` | close tab |
+| `o` | move pane (choose with ←↓↑→, ⏎) | `Tab` | move tab (choose, ⏎) |
+| `w` | close tab | | |
 | `z` | zoom / restore | `[` | scroll & copy mode |
 | `r` | resize mode | `s` | switch session |
 | `d` | detach | `$` | rename session |
@@ -121,7 +122,7 @@ pick an entry with the arrow keys and press `Enter`, or press its key:
 
 With `keys.style = "direct"`, these work without a prefix: `Alt+n` (new pane),
 `Alt+|` / `Alt+-` (split), `Alt+←↓↑→` (focus), `Alt+Shift+←↓↑→` (resize),
-`Alt+z`, `Alt+t`, `Alt+,` / `Alt+.` (tabs), `Alt+1..9`, `Alt+u` (scroll),
+`Alt+o` (move pane), `Alt+g` (move tab), `Alt+z`, `Alt+t`, `Alt+,` / `Alt+.` (tabs), `Alt+1..9`, `Alt+u` (scroll),
 `Alt+s`, `Alt+d`, and `Alt+?`.
 
 > **macOS and the Option key.** Mac keyboards have no Alt key, so terminals
@@ -139,7 +140,8 @@ With `keys.style = "direct"`, these work without a prefix: `Alt+n` (new pane),
 > If you'd rather not change the terminal, keep `keys.style = "prefix"`, or
 > bind the actions to other keys under `[keys.direct_bindings]`.
 
-**Mouse:** click to focus a pane or tab, drag a border to resize, drag to
+**Mouse:** click the ✿ logo or the hint in the status bar to open the menu
+(click an entry to run it), click to focus a pane or tab, drag a border to resize, drag to
 select and copy (through OSC 52), double-click to select a word, and scroll the
 wheel to go back through history. Hold Shift to select inside apps that use
 the mouse.

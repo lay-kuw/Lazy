@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use crate::ipc::{self, Request, Response, SessionInfo};
 use crate::paths;
 
-const CUTE_NAMES: &[&str] = &[
-    "mochi", "sakura", "momo", "purin", "usagi", "neko", "hoshi", "kumo", "yume", "sora", "hana", "ame", "koi", "kiki",
-    "nori", "tama",
+/// Default session names: one per letter, a to z.
+pub const DEFAULT_NAMES: &[&str] = &[
+    "alice", "bella", "chloe", "daisy", "emma", "flora", "grace", "hazel", "iris", "julia", "kate", "luna", "mia",
+    "nora", "olivia", "poppy", "quinn", "rose", "sophie", "tina", "uma", "violet", "wendy", "xena", "yuki", "zoe",
 ];
 
 pub fn validate_name(name: &str) -> Result<(), String> {
@@ -105,13 +106,13 @@ pub fn most_recent() -> Option<String> {
 
 pub fn auto_name() -> String {
     let taken: Vec<String> = list().into_iter().map(|s| s.name).collect();
-    suggest_name(&taken)
+    suggest_name(&taken, &crate::config::Config::load_or_default().session_names())
 }
 
 /// A free, friendly session name.
-pub fn suggest_name(taken: &[String]) -> String {
-    for n in CUTE_NAMES {
-        if !taken.iter().any(|t| t == n) {
+pub fn suggest_name(taken: &[String], names: &[String]) -> String {
+    for n in names {
+        if !taken.iter().any(|t| t == n) && validate_name(n).is_ok() {
             return n.to_string();
         }
     }
@@ -275,6 +276,18 @@ pub fn print_list() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_go_in_order() {
+        let names: Vec<String> = DEFAULT_NAMES.iter().map(|s| s.to_string()).collect();
+        assert_eq!(suggest_name(&[], &names), "alice");
+        assert_eq!(suggest_name(&["alice".into(), "chloe".into()], &names), "bella");
+        let all: Vec<String> = names.clone();
+        assert_eq!(suggest_name(&all, &names), "lazy-1");
+        for (i, n) in DEFAULT_NAMES.iter().enumerate() {
+            assert_eq!(n.as_bytes()[0], b'a' + i as u8, "{n}");
+        }
+    }
 
     #[test]
     fn names() {

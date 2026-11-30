@@ -15,6 +15,9 @@ scrollback = 10000
 mouse = true
 # Copy the selection to the clipboard (via OSC 52) when the mouse is released.
 copy_on_select = true
+# Names offered for new sessions, first free one wins.
+# Empty: alice, bella, chloe, daisy, emma, ... (a to z)
+session_names = []
 
 [theme]
 # sakura | lavender | mint | peach | mono
@@ -45,6 +48,8 @@ border = "rounded"
 # Frame each pane with a small title when a tab has more than one pane.
 # false: thin separator lines only (more room for your work).
 pane_frames = true
+# Frame a pane even when it's the only one in its tab.
+single_pane_frame = false
 # Show the ✿ logo in the status bar and menus.
 logo = true
 # auto | always | never — 24-bit colors. "auto" checks $COLORTERM.

@@ -112,6 +112,14 @@ pub enum Mode {
     Prefix {
         sel: usize,
     },
+    /// Choosing a pane to focus (arrow keys + Enter).
+    PickPane {
+        sel: PaneId,
+    },
+    /// Choosing a tab to switch to (arrow keys + Enter).
+    PickTab {
+        sel: usize,
+    },
     Resize,
     Scroll,
     Prompt(Prompt),
@@ -154,7 +162,7 @@ pub struct Server {
     toast: Option<(String, Instant)>,
     drag: Option<Drag>,
     last_click: Option<(Instant, u16, u16, u8)>,
-    /// Screen regions of tabs in the status bar: (x0, x1, tab index).
+    /// Clickable regions of the status bar: (x0, x1, tab index or MENU_HIT).
     tab_hits: Vec<(u16, u16, usize)>,
 
     created: u64,
@@ -168,6 +176,9 @@ pub struct Server {
 }
 
 static NEXT_CLIENT: AtomicU32 = AtomicU32::new(1);
+
+/// Status bar region that opens the menu when clicked.
+pub const MENU_HIT: usize = usize::MAX;
 
 pub fn run(args: ServerArgs) {
     let _ = fs::create_dir_all(paths::state_dir());
@@ -576,8 +587,11 @@ impl Server {
         }
     }
 
+    /// Whether the visible panes of a tab are drawn with frames.
     pub fn framed(&self, tab: &Tab) -> bool {
-        self.cfg.ui.pane_frames && !tab.zoomed && tab.root.panes().len() > 1
+        let ui = &self.cfg.ui;
+        let alone = tab.zoomed || tab.root.panes().len() == 1;
+        ui.pane_frames && (!alone || ui.single_pane_frame)
     }
 
     /// Outer rectangles of the visible panes of a tab.
@@ -604,11 +618,13 @@ impl Server {
         let mut sizes = Vec::new();
         for tab in &self.tabs {
             let area = self.main_area();
-            let gap = if self.cfg.ui.pane_frames && tab.root.panes().len() > 1 { 0 } else { 1 };
-            let framed = gap == 0;
+            let ui = &self.cfg.ui;
+            let framed = ui.pane_frames && (tab.root.panes().len() > 1 || ui.single_pane_frame);
+            let gap = if framed { 0 } else { 1 };
+            let zoom_rect = if ui.pane_frames && ui.single_pane_frame { area.inner(1) } else { area };
             for (id, r) in tab.root.rects(area, gap) {
                 let r = if tab.zoomed && id == tab.active {
-                    area
+                    zoom_rect
                 } else if framed {
                     r.inner(1)
                 } else {
@@ -931,6 +947,24 @@ impl Server {
             FocusRight => self.focus_dir(Dir::Right),
             FocusUp => self.focus_dir(Dir::Up),
             FocusDown => self.focus_dir(Dir::Down),
+            PickPane => {
+                if self.tab().root.panes().len() > 1 {
+                    if self.tab().zoomed {
+                        self.tab_mut().zoomed = false;
+                        self.relayout();
+                    }
+                    self.mode = Mode::PickPane { sel: self.tab().active };
+                } else {
+                    self.toast("only one pane here — split first");
+                }
+            }
+            PickTab => {
+                if self.tabs.len() > 1 {
+                    self.mode = Mode::PickTab { sel: self.active_tab };
+                } else {
+                    self.toast("only one tab — make another with new tab");
+                }
+            }
             FocusNext => {
                 let panes = self.tab().root.panes();
                 let i = panes.iter().position(|p| *p == self.tab().active).unwrap_or(0);

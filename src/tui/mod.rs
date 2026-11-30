@@ -166,6 +166,7 @@ impl App {
             mk("Icons", opt(&["unicode", "nerd", "ascii"]), &c.ui.icons),
             mk("Borders", opt(theme::BORDER_NAMES), &c.ui.border),
             mk("Pane frames", opt(&["on", "off"]), if c.ui.pane_frames { "on" } else { "off" }),
+            mk("Single pane frame", opt(&["off", "on"]), if c.ui.single_pane_frame { "on" } else { "off" }),
             mk("Status bar", opt(&["bottom", "top", "hidden"]), &status),
             mk("Key style", opt(&["prefix", "direct"]), &c.keys.style),
             mk("Prefix key", prefixes, &c.keys.prefix),
@@ -186,6 +187,7 @@ impl App {
         c.ui.icons = self.setting("Icons").into();
         c.ui.border = self.setting("Borders").into();
         c.ui.pane_frames = self.setting("Pane frames") == "on";
+        c.ui.single_pane_frame = self.setting("Single pane frame") == "on";
         match self.setting("Status bar") {
             "hidden" => c.status_bar.show = false,
             pos => {
@@ -209,6 +211,7 @@ impl App {
             ("ui", "icons", s(&c.ui.icons)),
             ("ui", "border", s(&c.ui.border)),
             ("ui", "pane_frames", b(c.ui.pane_frames)),
+            ("ui", "single_pane_frame", b(c.ui.single_pane_frame)),
             ("status_bar", "show", b(c.status_bar.show)),
             ("status_bar", "position", s(&c.status_bar.position)),
             ("keys", "style", s(&c.keys.style)),
@@ -290,13 +293,13 @@ impl App {
 
         let n = self.sessions.len();
         let attach_label = if n == 0 {
-            "Attach / manage sessions  (none yet)".to_string()
+            "Attach  (no sessions yet)".to_string()
         } else {
-            format!("Attach / manage sessions  ({n})")
+            format!("Attach  ({n} session{})", if n == 1 { "" } else { "s" })
         };
         let exit_label = if self.autostart { "Continue without lazy" } else { "Exit" };
         let items: [(&str, String, &str); MAIN_ITEMS] = [
-            (ic.new, "Create new session".into(), "n"),
+            (ic.new, "Create".into(), "n"),
             (ic.attach, attach_label, "a"),
             (ic.settings, "Settings".into(), "s"),
             (ic.exit, exit_label.into(), "q"),
@@ -371,7 +374,10 @@ impl App {
         f.text(card.x + 2, card.y, " Create a new session ", Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
         let fm = &self.form;
-        let placeholder = session::suggest_name(&self.sessions.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
+        let placeholder = session::suggest_name(
+            &self.sessions.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+            &self.cfg.session_names(),
+        );
         let mut cursor = None;
         let label_w = 11;
         let field = |f: &mut Frame, y: u16, label: &str, input: &TextInput, focused: bool, ph: &str| {
@@ -561,6 +567,11 @@ impl App {
             return Some(MenuResult::Exit);
         }
         self.message = None;
+        // Menu keys work even with a Japanese input method on; text fields
+        // keep what was typed.
+        let typing = matches!(self.overlay, Overlay::Rename { .. })
+            || (matches!(self.overlay, Overlay::None) && self.screen == Screen::New && self.form.field < 2);
+        let k = if typing { k } else { crate::keys::halfwidth_key(k) };
         match std::mem::replace(&mut self.overlay, Overlay::None) {
             Overlay::None => {}
             Overlay::Confirm { message, action } => {
@@ -699,7 +710,7 @@ impl App {
     fn create_from_form(&mut self) -> Option<MenuResult> {
         let taken: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
         let name = match self.form.name.text.trim() {
-            "" => session::suggest_name(&taken),
+            "" => session::suggest_name(&taken, &self.cfg.session_names()),
             n => n.to_string(),
         };
         if let Err(e) = session::validate_name(&name) {

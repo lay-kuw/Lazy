@@ -8,6 +8,7 @@ use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape as AnsiCurso
 
 use super::{Mode, Server, pane::Pane};
 use crate::keys::Action;
+use crate::layout::PaneId;
 use crate::layout::draw_separators;
 use crate::render::{Color, Cursor, CursorShape, Frame, Rect, Style, attr, str_width, truncate};
 
@@ -152,7 +153,15 @@ impl Server {
         let rects = self.visible_rects(tab);
         let framed = self.framed(tab);
         let active = tab.active;
-        let popup_open = matches!(self.mode, Mode::Prompt(_) | Mode::Confirm(_) | Mode::Picker(_) | Mode::Help { .. });
+        let popup_open = matches!(
+            self.mode,
+            Mode::Prompt(_)
+                | Mode::Confirm(_)
+                | Mode::Picker(_)
+                | Mode::Help { .. }
+                | Mode::PickTab { .. }
+                | Mode::PickPane { .. }
+        );
 
         let mut cursor = None;
         for (id, r) in &rects {
@@ -172,7 +181,14 @@ impl Server {
         if framed {
             for (n, (id, r)) in rects.iter().enumerate() {
                 let is_active = *id == active;
-                let st = if is_active { active_style } else { inactive_style };
+                let picked = matches!(self.mode, Mode::PickPane { sel } if sel == *id);
+                let st = if picked {
+                    Style::fg(th.accent3).bold()
+                } else if is_active {
+                    active_style
+                } else {
+                    inactive_style
+                };
                 f.draw_box(*r, &b, st);
                 if let Some(p) = self.panes.get(id) {
                     let mut title = p.process.clone();
@@ -212,6 +228,11 @@ impl Server {
         f.cursor = cursor;
         match self.mode.clone() {
             Mode::Prefix { sel } if self.cfg.ui.hints_popup => self.draw_prefix_popup(&mut f, sel),
+            Mode::PickTab { sel } => self.draw_tab_picker(&mut f, sel),
+            Mode::PickPane { sel } => {
+                f.cursor = None;
+                self.draw_pane_badges(&mut f, sel);
+            }
             Mode::Help { scroll } => self.draw_help(&mut f, scroll),
             Mode::Prompt(p) => self.draw_prompt(&mut f, &p),
             Mode::Confirm(c) => self.draw_confirm(&mut f, &c.message),
@@ -245,7 +266,13 @@ impl Server {
         let plain = Style::new(th.status_fg, th.status_bg);
         let muted = Style::new(th.muted, th.status_bg);
         match name {
-            "logo" if self.cfg.ui.logo => vec![span(ic.logo, Style::new(th.accent, th.status_bg).bold())],
+            "logo" if self.cfg.ui.logo => {
+                vec![Span {
+                    text: ic.logo.into(),
+                    style: Style::new(th.accent, th.status_bg).bold(),
+                    tab: Some(super::MENU_HIT),
+                }]
+            }
             "session" => vec![span(
                 iconic(if ic.session == ic.logo { "" } else { ic.session }, &self.name),
                 Style::new(th.accent2, th.status_bg).bold(),
@@ -274,7 +301,6 @@ impl Server {
             }
             "mode" => {
                 let label = match self.mode {
-                    Mode::Prefix { .. } => "prefix",
                     Mode::Resize => "resize",
                     Mode::Scroll => "scroll",
                     _ => return vec![],
@@ -287,7 +313,10 @@ impl Server {
                 }
                 let km = &self.res.keymap;
                 let text = match self.mode {
-                    Mode::Prefix { .. } => "↑↓ choose · ⏎ run · esc cancel".to_string(),
+                    Mode::Prefix { .. } if self.cfg.ui.hints_popup => String::new(),
+                    Mode::Prefix { .. } => "esc cancel · ? all keys".to_string(),
+                    Mode::PickPane { .. } => "←↓↑→ choose pane · ⏎ focus · esc cancel".to_string(),
+                    Mode::PickTab { .. } => "↑↓ choose tab · ⏎ switch · esc cancel".to_string(),
                     Mode::Resize => "←↓↑→ resize · = equalize · esc done".to_string(),
                     Mode::Scroll => "↑↓ move · v select · y copy · q quit".to_string(),
                     Mode::Normal => {
@@ -302,7 +331,13 @@ impl Server {
                     }
                     _ => String::new(),
                 };
-                if text.is_empty() { vec![] } else { vec![span(text, muted)] }
+                if text.is_empty() {
+                    vec![]
+                } else {
+                    // Clicking the hint opens the menu.
+                    let tab = matches!(self.mode, Mode::Normal).then_some(super::MENU_HIT);
+                    vec![Span { text, style: muted, tab }]
+                }
             }
             "host" => vec![span(iconic(ic.host, &self.host), plain)],
             "user" => vec![span(iconic(ic.user, &self.user), plain)],
@@ -386,13 +421,21 @@ impl Server {
             if cx > x + 1 && cx + cw + 1 < rx {
                 let mut x = cx;
                 for s in &center {
-                    x = f.text(x, row, &s.text, s.style, rx);
+                    let nx = f.text(x, row, &s.text, s.style, rx);
+                    if let Some(t) = s.tab {
+                        self.tab_hits.push((x, nx, t));
+                    }
+                    x = nx;
                 }
             }
         }
         let mut x = rx;
         for s in &right {
-            x = f.text(x, row, &s.text, s.style, self.cols);
+            let nx = f.text(x, row, &s.text, s.style, self.cols);
+            if let Some(t) = s.tab {
+                self.tab_hits.push((x, nx, t));
+            }
+            x = nx;
         }
     }
 
@@ -421,102 +464,148 @@ impl Server {
     }
 
     /// Entries of the prefix popup: (keys, description, action run by Enter).
-    pub(super) fn prefix_entries(&self) -> Vec<(String, String, Option<Action>)> {
+    pub(super) fn prefix_entries(&self) -> Vec<(String, String, Action)> {
         let km = &self.res.keymap;
         let mut v = Vec::new();
-        let key = |a: Action| km.key_for(a).map(|k| k.to_string());
-        let mut push = |k: Option<String>, d: &str, a: Option<Action>| {
-            if let Some(k) = k {
-                v.push((k, d.to_string(), a));
-            }
-        };
-        let one = |a: Action| (key(a), Some(a));
-        let (k, a) = one(Action::SplitRight);
-        push(k, "split →", a);
-        let (k, a) = one(Action::SplitDown);
-        push(k, "split ↓", a);
-        let (k, a) = one(Action::ClosePane);
-        push(k, "close pane", a);
-        let dirs = [Action::FocusLeft, Action::FocusDown, Action::FocusUp, Action::FocusRight];
-        if dirs.iter().all(|a| key(*a).is_some()) {
-            let ks: String = dirs.iter().map(|a| key(*a).unwrap()).collect();
-            push(Some(ks), "move focus", Some(Action::FocusNext));
-        }
-        let (k, a) = one(Action::Zoom);
-        push(k, "zoom", a);
-        let (k, a) = one(Action::ResizeMode);
-        push(k, "resize", a);
-        let (k, a) = one(Action::NewTab);
-        push(k, "new tab", a);
-        match (key(Action::NextTab), key(Action::PrevTab)) {
-            (Some(n), Some(p)) => push(Some(format!("{n}/{p}")), "next/prev tab", Some(Action::NextTab)),
-            (n, _) => push(n, "next tab", Some(Action::NextTab)),
-        }
-        if key(Action::GoToTab(1)).is_some() {
-            push(Some("1-9".into()), "go to tab", None);
-        }
         for (a, d) in [
+            (Action::SplitRight, "split →"),
+            (Action::SplitDown, "split ↓"),
+            (Action::ClosePane, "close pane"),
+            (Action::PickPane, "move pane"),
+            (Action::NewTab, "new tab"),
+            (Action::PickTab, "move tab"),
             (Action::RenameTab, "rename tab"),
-            (Action::ScrollMode, "scroll / copy"),
+            (Action::CloseTab, "close tab"),
             (Action::Sessions, "sessions"),
             (Action::Detach, "detach"),
-            (Action::CloseTab, "close tab"),
             (Action::KillSession, "end session"),
             (Action::Help, "all keys"),
         ] {
-            push(key(a), d, Some(a));
+            // Entries without a key still work from the menu.
+            let k = km.key_for(a).map(|k| k.to_string()).unwrap_or_default();
+            v.push((k, d.to_string(), a));
         }
         v
     }
 
-    /// Columns and rows of the prefix popup grid (entries go down, then across).
-    pub(super) fn prefix_grid(&self, n: usize) -> (u16, u16, u16) {
+    /// Where the prefix popup and each of its entries go. Entries run down
+    /// the columns: (popup, entry rects, rows per column).
+    pub(super) fn prefix_layout(&self) -> Option<(Rect, Vec<Rect>, usize)> {
         let entries = self.prefix_entries();
         let kw = entries.iter().map(|(k, _, _)| str_width(k)).max().unwrap_or(1);
         let dw = entries.iter().map(|(_, d, _)| str_width(d)).max().unwrap_or(1);
         let colw = kw + 1 + dw + 3;
         let area = self.main_area();
-        let max_cols = ((area.w.saturating_sub(6)) / colw).clamp(1, 3);
-        let ncols = max_cols.min(n.max(1) as u16);
-        let nrows = (n as u16).div_ceil(ncols);
-        (ncols, nrows, colw)
+        let ncols = ((area.w.saturating_sub(6)) / colw).clamp(1, 3).min(entries.len().max(1) as u16);
+        let nrows = (entries.len() as u16).div_ceil(ncols);
+        let w = ncols * colw + 3;
+        let h = nrows + 3;
+        if w > area.w || h > area.h {
+            return None;
+        }
+        let r = Rect::new(area.right() - w - 1, area.bottom() - h, w, h);
+        let inner = Rect::new(r.x + 2, r.y + 1, r.w.saturating_sub(4), r.h.saturating_sub(2));
+        let items = (0..entries.len() as u16)
+            .map(|i| Rect::new(inner.x + (i / nrows) * colw, inner.y + i % nrows, colw - 1, 1))
+            .collect();
+        Some((r, items, nrows as usize))
     }
 
     fn draw_prefix_popup(&self, f: &mut Frame, sel: usize) {
         let th = &self.res.theme;
         let entries = self.prefix_entries();
-        if entries.is_empty() {
-            return;
-        }
+        let Some((r, items, _)) = self.prefix_layout() else { return };
         let kw = entries.iter().map(|(k, _, _)| str_width(k)).max().unwrap_or(1);
-        let (ncols, nrows, colw) = self.prefix_grid(entries.len());
-        let area = self.main_area();
-        let w = ncols * colw + 3;
-        let h = nrows + 3;
-        if w > area.w || h > area.h {
-            return;
-        }
-        let r = Rect::new(area.right() - w - 1, area.bottom() - h, w, h);
         let title = format!("{} {}", self.res.icons.logo, self.res.keymap.prefix);
-        let inner = self.popup(f, r, &title);
-        for (i, (k, d, _)) in entries.iter().enumerate() {
-            let col = i as u16 / nrows;
-            let row = i as u16 % nrows;
-            let x = inner.x + col * colw;
-            let y = inner.y + row;
+        self.popup(f, r, &title);
+        for (i, ((k, d, _), it)) in entries.iter().zip(&items).enumerate() {
             let selected = i == sel;
-            if selected {
-                f.fill(Rect::new(x.saturating_sub(1), y, colw - 1, 1), Style::new(th.selected_fg, th.selected_bg));
-            }
-            let (ks, ds) = if selected {
-                (Style::new(th.selected_fg, th.selected_bg).bold(), Style::new(th.selected_fg, th.selected_bg).bold())
+            let (bg, ks, ds) = if selected {
+                let st = Style::new(th.selected_fg, th.selected_bg).bold();
+                (th.selected_bg, st, st)
             } else {
-                (Style::new(th.accent, th.menu_bg).bold(), Style::new(th.menu_fg, th.menu_bg))
+                (th.menu_bg, Style::new(th.accent, th.menu_bg).bold(), Style::new(th.menu_fg, th.menu_bg))
             };
-            f.text(x, y, k, ks, inner.right());
-            f.text(x + kw + 1, y, d, ds, inner.right());
+            f.fill(Rect::new(it.x.saturating_sub(1), it.y, it.w, 1), Style::new(th.menu_fg, bg));
+            f.text(it.x, it.y, k, ks, it.right());
+            f.text(it.x + kw + 1, it.y, d, ds, it.right());
         }
         self.footer(f, r, "↑↓←→ choose · ⏎ run · esc cancel");
+    }
+
+    /// Where the tab picker and each of its rows go.
+    pub(super) fn tab_picker_layout(&self) -> Option<(Rect, Vec<Rect>)> {
+        let area = self.main_area();
+        let lines: Vec<String> = self.tab_lines();
+        let w = (lines.iter().map(|l| str_width(l)).max().unwrap_or(10) + 8).clamp(30, area.w.saturating_sub(2));
+        let h = (lines.len() as u16 + 3).min(area.h);
+        if w < 10 || h < 4 {
+            return None;
+        }
+        let r = Rect::new(area.right().saturating_sub(w + 1), area.bottom().saturating_sub(h), w, h);
+        let rows = (0..(h - 3)).map(|i| Rect::new(r.x + 1, r.y + 1 + i, r.w - 2, 1)).collect();
+        Some((r, rows))
+    }
+
+    fn tab_lines(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let n = t.root.panes().len();
+                let panes = if n == 1 { String::new() } else { format!("  · {n} panes") };
+                let here = if i == self.active_tab { "  (here)" } else { "" };
+                format!("{} {}{panes}{here}", i + 1, truncate(&t.name, 20))
+            })
+            .collect()
+    }
+
+    fn draw_tab_picker(&self, f: &mut Frame, sel: usize) {
+        let th = &self.res.theme;
+        let Some((r, rows)) = self.tab_picker_layout() else { return };
+        self.popup(f, r, "Move to tab");
+        let lines = self.tab_lines();
+        let start = sel.saturating_sub(rows.len().saturating_sub(1));
+        for (row, i) in rows.iter().zip(start..lines.len()) {
+            let selected = i == sel;
+            let st = if selected {
+                Style::new(th.selected_fg, th.selected_bg).bold()
+            } else {
+                Style::new(th.menu_fg, th.menu_bg)
+            };
+            f.fill(*row, st);
+            let ptr = if selected { self.res.icons.pointer } else { " " };
+            f.text(row.x + 1, row.y, &format!("{ptr} {}", lines[i]), st, row.right());
+        }
+        self.footer(f, r, "⏎ switch · esc cancel");
+    }
+
+    /// Number badges in every pane while choosing one.
+    fn draw_pane_badges(&self, f: &mut Frame, sel: PaneId) {
+        let th = &self.res.theme;
+        let tab = self.tab();
+        for (n, (id, r)) in self.visible_rects(tab).iter().enumerate() {
+            let inner = self.inner(tab, *r);
+            let name = self.panes.get(id).map(|p| p.process.clone()).unwrap_or_default();
+            let picked = *id == sel;
+            let label = if picked {
+                format!(" {} {} {} ⏎ ", self.res.icons.pointer, n + 1, name)
+            } else {
+                format!(" {} {} ", n + 1, name)
+            };
+            let w = str_width(&label);
+            if inner.w < w + 2 || inner.h < 1 {
+                continue;
+            }
+            let bx = inner.x + (inner.w - w) / 2;
+            let by = inner.y + inner.h / 2;
+            let st = if picked {
+                Style::new(th.selected_fg, th.accent3).bold()
+            } else {
+                Style::new(th.menu_fg, th.border_inactive)
+            };
+            f.text(bx, by, &label, st, inner.right());
+        }
     }
 
     fn draw_help(&mut self, f: &mut Frame, scroll: u16) {

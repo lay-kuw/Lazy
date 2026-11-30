@@ -16,6 +16,10 @@ use crate::layout::{Axis, PaneId};
 use crate::render::Rect;
 
 pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
+    // `LAZY_DEBUG=1 lazy new x` logs every input event to ~/.local/state/lazy/x.log.
+    if std::env::var_os("LAZY_DEBUG").is_some() {
+        eprintln!("[input] client {client}: {ev:?}");
+    }
     match ev {
         Event::Key(k) => {
             if k.kind == KeyEventKind::Release {
@@ -97,6 +101,8 @@ fn send_key_to_pane(srv: &mut Server, k: &KeyEvent) {
 }
 
 fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
+    // Keys for lazy itself work even with a Japanese input method on.
+    let k = if matches!(srv.mode, Mode::Normal | Mode::Prompt(_)) { k } else { keys::halfwidth_key(k) };
     let combo = Combo::from_event(&k);
     let mode = std::mem::replace(&mut srv.mode, Mode::Normal);
     srv.dirty = true;
@@ -123,27 +129,13 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
             // With the popup open, arrows pick an entry and Enter runs it.
             if srv.cfg.ui.hints_popup && k.modifiers.is_empty() {
                 let entries = srv.prefix_entries();
-                let n = entries.len();
-                let (_, rows, _) = srv.prefix_grid(n);
-                let rows = rows.max(1) as usize;
-                let runnable = |i: usize| entries.get(i).is_some_and(|e| e.2.is_some());
-                let step = |from: usize, delta: isize| -> usize {
-                    let mut i = from;
-                    for _ in 0..n {
-                        i = (i as isize + delta).rem_euclid(n as isize) as usize;
-                        if runnable(i) {
-                            return i;
-                        }
-                    }
-                    from
-                };
+                let n = entries.len().max(1);
+                let rows = srv.prefix_layout().map(|(_, _, r)| r).unwrap_or(n).max(1);
                 let moved = match k.code {
-                    KeyCode::Up => Some(step(sel, -1)),
-                    KeyCode::Down => Some(step(sel, 1)),
-                    KeyCode::Left => Some(if sel >= rows && runnable(sel - rows) { sel - rows } else { step(sel, -1) }),
-                    KeyCode::Right => {
-                        Some(if sel + rows < n && runnable(sel + rows) { sel + rows } else { step(sel, 1) })
-                    }
+                    KeyCode::Up => Some((sel + n - 1) % n),
+                    KeyCode::Down => Some((sel + 1) % n),
+                    KeyCode::Left => Some(if sel >= rows { sel - rows } else { (sel + n - 1) % n }),
+                    KeyCode::Right => Some(if sel + rows < n { sel + rows } else { (sel + 1) % n }),
                     _ => None,
                 };
                 if let Some(sel) = moved {
@@ -151,8 +143,8 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
                     return;
                 }
                 if k.code == KeyCode::Enter {
-                    if let Some(a) = entries.get(sel).and_then(|e| e.2) {
-                        srv.act(client, a);
+                    if let Some(e) = entries.get(sel) {
+                        srv.act(client, e.2);
                     }
                     return;
                 }
@@ -160,6 +152,66 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
             match srv.res.keymap.lookup(&combo) {
                 Some(a) => srv.act(client, a),
                 None => srv.toast(format!("{combo} isn't bound — press {} ? for all keys", srv.res.keymap.prefix)),
+            }
+        }
+        Mode::PickPane { sel } => {
+            use crate::layout::{Dir, neighbour};
+            let tab = srv.tab();
+            let rects = srv.visible_rects(tab);
+            let order: Vec<PaneId> = rects.iter().map(|(id, _)| *id).collect();
+            let dir = match k.code {
+                KeyCode::Left | KeyCode::Char('h') => Some(Dir::Left),
+                KeyCode::Right | KeyCode::Char('l') => Some(Dir::Right),
+                KeyCode::Up | KeyCode::Char('k') => Some(Dir::Up),
+                KeyCode::Down | KeyCode::Char('j') => Some(Dir::Down),
+                _ => None,
+            };
+            if let Some(d) = dir {
+                let next = neighbour(&rects, sel, d, &tab.recent).unwrap_or(sel);
+                srv.mode = Mode::PickPane { sel: next };
+                return;
+            }
+            match k.code {
+                KeyCode::Tab => {
+                    let i = order.iter().position(|p| *p == sel).unwrap_or(0);
+                    srv.mode = Mode::PickPane { sel: order[(i + 1) % order.len()] };
+                }
+                KeyCode::BackTab => {
+                    let i = order.iter().position(|p| *p == sel).unwrap_or(0);
+                    srv.mode = Mode::PickPane { sel: order[(i + order.len() - 1) % order.len()] };
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => srv.focus_pane(sel),
+                KeyCode::Char(c @ '1'..='9') => {
+                    if let Some(id) = order.get(c as usize - '1' as usize) {
+                        srv.focus_pane(*id);
+                    } else {
+                        srv.mode = Mode::PickPane { sel };
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                _ => srv.mode = Mode::PickPane { sel },
+            }
+        }
+        Mode::PickTab { sel } => {
+            let n = srv.tabs.len().max(1);
+            match k.code {
+                KeyCode::Up | KeyCode::Left | KeyCode::Char('k') | KeyCode::Char('h') | KeyCode::BackTab => {
+                    srv.mode = Mode::PickTab { sel: (sel + n - 1) % n }
+                }
+                KeyCode::Down | KeyCode::Right | KeyCode::Char('j') | KeyCode::Char('l') | KeyCode::Tab => {
+                    srv.mode = Mode::PickTab { sel: (sel + 1) % n }
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => srv.switch_tab(sel),
+                KeyCode::Char(c @ '1'..='9') => {
+                    let i = c as usize - '1' as usize;
+                    if i < srv.tabs.len() {
+                        srv.switch_tab(i);
+                    } else {
+                        srv.mode = Mode::PickTab { sel };
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                _ => srv.mode = Mode::PickTab { sel },
             }
         }
         Mode::Resize => {
@@ -242,7 +294,7 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
 fn open_new_session_prompt(srv: &mut Server) {
     let mut taken: Vec<String> = crate::session::list_except(Some(&srv.name)).into_iter().map(|s| s.name).collect();
     taken.push(srv.name.clone());
-    let name = crate::session::suggest_name(&taken);
+    let name = crate::session::suggest_name(&taken, &srv.cfg.session_names());
     srv.mode = Mode::Prompt(Prompt {
         kind: PromptKind::NewSession,
         title: "New session name".into(),
@@ -389,13 +441,65 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
     let (x, y) = (m.column, m.row);
 
     // Popups own the screen while open.
-    match &mut srv.mode {
+    match srv.mode.clone() {
         Mode::Normal | Mode::Scroll | Mode::Resize => {}
         Mode::Help { scroll } => {
-            match m.kind {
-                MouseEventKind::ScrollDown => *scroll += 3,
-                MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(3),
-                MouseEventKind::Down(_) => srv.mode = Mode::Normal,
+            srv.mode = match m.kind {
+                MouseEventKind::ScrollDown => Mode::Help { scroll: scroll + 3 },
+                MouseEventKind::ScrollUp => Mode::Help { scroll: scroll.saturating_sub(3) },
+                MouseEventKind::Down(_) => Mode::Normal,
+                _ => return,
+            };
+            srv.dirty = true;
+            return;
+        }
+        Mode::Prefix { sel } => {
+            let Some((popup, items, _)) = srv.prefix_layout() else { return };
+            let hit = items.iter().position(|r| r.contains(x, y));
+            match (m.kind, hit) {
+                (MouseEventKind::Moved | MouseEventKind::Drag(_), Some(i)) if i != sel => {
+                    srv.mode = Mode::Prefix { sel: i };
+                }
+                (MouseEventKind::Down(MouseButton::Left), Some(i)) => {
+                    let a = srv.prefix_entries()[i].2;
+                    srv.mode = Mode::Normal;
+                    srv.act(client, a);
+                }
+                (MouseEventKind::Down(_), None) if !popup.contains(x, y) => srv.mode = Mode::Normal,
+                _ => return,
+            }
+            srv.dirty = true;
+            return;
+        }
+        Mode::PickTab { sel } => {
+            let Some((popup, rows)) = srv.tab_picker_layout() else { return };
+            let start = sel.saturating_sub(rows.len().saturating_sub(1));
+            let hit = rows.iter().position(|r| r.contains(x, y)).map(|i| start + i).filter(|i| *i < srv.tabs.len());
+            match (m.kind, hit) {
+                (MouseEventKind::Moved | MouseEventKind::Drag(_), Some(i)) if i != sel => {
+                    srv.mode = Mode::PickTab { sel: i }
+                }
+                (MouseEventKind::Down(MouseButton::Left), Some(i)) => {
+                    srv.mode = Mode::Normal;
+                    srv.switch_tab(i);
+                }
+                (MouseEventKind::Down(_), None) if !popup.contains(x, y) => srv.mode = Mode::Normal,
+                _ => return,
+            }
+            srv.dirty = true;
+            return;
+        }
+        Mode::PickPane { sel } => {
+            let hit = pane_at(srv, x, y).map(|(id, _)| id);
+            match (m.kind, hit) {
+                (MouseEventKind::Moved | MouseEventKind::Drag(_), Some(id)) if id != sel => {
+                    srv.mode = Mode::PickPane { sel: id }
+                }
+                (MouseEventKind::Down(MouseButton::Left), Some(id)) => {
+                    srv.mode = Mode::Normal;
+                    srv.focus_pane(id);
+                }
+                (MouseEventKind::Down(_), None) => srv.mode = Mode::Normal,
                 _ => return,
             }
             srv.dirty = true;
@@ -408,7 +512,14 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
     if Some(y) == srv.status_row() {
         if let MouseEventKind::Down(MouseButton::Left) = m.kind {
             if let Some(&(_, _, i)) = srv.tab_hits.iter().find(|(x0, x1, _)| x >= *x0 && x < *x1) {
-                srv.switch_tab(i);
+                if i == super::MENU_HIT {
+                    // The logo and the hint open the menu.
+                    srv.mode = Mode::Prefix { sel: 0 };
+                    srv.mode_client = Some(client);
+                    srv.dirty = true;
+                } else {
+                    srv.switch_tab(i);
+                }
             }
         }
         return;

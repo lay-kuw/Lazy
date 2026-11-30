@@ -34,6 +34,8 @@ pub struct General {
     pub scrollback: usize,
     pub mouse: bool,
     pub copy_on_select: bool,
+    /// Names offered for new sessions, in order. Empty: the built-in list.
+    pub session_names: Vec<String>,
 }
 
 impl Default for General {
@@ -44,6 +46,7 @@ impl Default for General {
             scrollback: 10_000,
             mouse: true,
             copy_on_select: true,
+            session_names: Vec::new(),
         }
     }
 }
@@ -70,6 +73,8 @@ pub struct Ui {
     pub border: String,
     /// Draw a frame with a title around each pane (when there is more than one).
     pub pane_frames: bool,
+    /// Frame a pane even when it is alone in its tab.
+    pub single_pane_frame: bool,
     pub logo: bool,
     /// auto | always | never
     pub truecolor: String,
@@ -83,6 +88,7 @@ impl Default for Ui {
             icons: "unicode".into(),
             border: "rounded".into(),
             pane_frames: true,
+            single_pane_frame: false,
             logo: true,
             truecolor: "auto".into(),
             hints_popup: true,
@@ -327,6 +333,14 @@ impl Config {
         crate::layout::builtin(name)
     }
 
+    pub fn session_names(&self) -> Vec<String> {
+        if self.general.session_names.is_empty() {
+            crate::session::DEFAULT_NAMES.iter().map(|s| s.to_string()).collect()
+        } else {
+            self.general.session_names.clone()
+        }
+    }
+
     pub fn truecolor(&self) -> bool {
         match self.ui.truecolor.as_str() {
             "always" => true,
@@ -361,6 +375,8 @@ const ACTION_NAMES: &[&str] = &[
     "focus-up",
     "focus-down",
     "focus-next",
+    "move-pane",
+    "move-tab",
     "resize-left",
     "resize-right",
     "resize-up",
