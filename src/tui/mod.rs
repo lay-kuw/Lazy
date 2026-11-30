@@ -76,10 +76,12 @@ struct StatusEdit {
     sel: usize,
     /// Shown by the "text" module.
     text: String,
-    deluxe: bool,
+    /// Index into STYLES.
+    style: usize,
 }
 
 const POSITIONS: [&str; 3] = ["bottom", "top", "hidden"];
+const STYLES: [&str; 3] = ["simple", "badges", "deluxe"];
 
 /// Rows above the module list in the status bar screen (position, style).
 const STATUS_HEAD: usize = 2;
@@ -216,7 +218,7 @@ impl App {
             settings: Vec::new(),
             settings_sel: 0,
             settings_dirty: false,
-            status: StatusEdit { position: 0, modules: Vec::new(), sel: 0, text: String::new(), deluxe: false },
+            status: StatusEdit { position: 0, modules: Vec::new(), sel: 0, text: String::new(), style: 0 },
             binds: Vec::new(),
             binds_sel: 0,
             ssh_shell: shell::detect(),
@@ -292,7 +294,7 @@ impl App {
             modules: crate::config::STATUS_MODULES.iter().map(|m| (*m, place(m))).collect(),
             sel: 0,
             text: sb.text.clone(),
-            deluxe: sb.style == "deluxe",
+            style: STYLES.iter().position(|x| *x == sb.style).unwrap_or(0),
         };
     }
 
@@ -317,7 +319,7 @@ impl App {
         let st = &self.status;
         c.status_bar.show = st.position != 2;
         c.status_bar.text = st.text.clone();
-        c.status_bar.style = if st.deluxe { "deluxe".into() } else { "simple".into() };
+        c.status_bar.style = STYLES[st.style].into();
         if !self.binds.is_empty() {
             c.keys.direct_bindings = self.bind_overrides();
         }
@@ -793,8 +795,7 @@ impl App {
                 let v = format!("‹ {} ›", POSITIONS[st.position]);
                 widgets::setting_row_at(f, res, r, "Position", &v, sel, false, 34);
             } else if i == 1 {
-                let v =
-                    if st.deluxe { format!("‹ {} deluxe ›", res.icons.logo) } else { "‹ simple ›".to_string() };
+                let v = format!("‹ {} ›", STYLES[st.style]);
                 widgets::setting_row_at(f, res, r, "Style", &v, sel, false, 34);
             } else {
                 let (m, side) = st.modules[i - STATUS_HEAD];
@@ -824,7 +825,7 @@ impl App {
         if st.sel == 0 {
             vec![("↑↓", "move"), ("←→", "position"), ("esc", "back")]
         } else if st.sel == 1 {
-            vec![("↑↓", "move"), ("←→", "simple/deluxe"), ("esc", "back")]
+            vec![("↑↓", "move"), ("←→", "simple/badges/deluxe"), ("esc", "back")]
         } else if st.modules[st.sel - STATUS_HEAD].0 == "text" {
             vec![("↑↓", "move"), ("space", "on/off"), ("⏎", "write text"), ("←→", "left/center/right"), ("esc", "back")]
         } else {
@@ -1300,7 +1301,7 @@ impl App {
                     None if st.sel == 0 => {
                         st.position = if back { (st.position + 2) % 3 } else { (st.position + 1) % 3 }
                     }
-                    None => st.deluxe = !st.deluxe,
+                    None => st.style = if back { (st.style + 2) % 3 } else { (st.style + 1) % 3 },
                     Some(m) => {
                         if let Some(side) = st.modules[m].1 {
                             st.modules[m].1 = Some(side.next(back));
@@ -1316,7 +1317,7 @@ impl App {
             KeyCode::Char(' ') | KeyCode::Enter => {
                 match module {
                     None if st.sel == 0 => st.position = (st.position + 1) % 3,
-                    None => st.deluxe = !st.deluxe,
+                    None => st.style = (st.style + 1) % 3,
                     Some(m) => {
                         let (name, side) = st.modules[m];
                         st.modules[m].1 = match side {

@@ -1,5 +1,6 @@
 //! lazy — Minimal. Lightweight. Intuitive. Kawaii.
 
+mod bar;
 mod cli;
 mod client;
 mod config;

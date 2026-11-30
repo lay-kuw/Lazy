@@ -338,7 +338,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     f.fill(r, Style::new(th.status_fg, th.status_bg));
     let plain = Style::new(th.status_fg, th.status_bg);
     let iconic = |i: &str, t: &str| if i.is_empty() { t.to_string() } else { format!("{i} {t}") };
-    let deluxe = cfg.status_bar.style == "deluxe";
+    let badges = cfg.status_bar.style == "badges";
     let nerd = cfg.ui.icons == "nerd";
     let rainbow = |n: usize| if th.rainbow.is_empty() { th.accent } else { th.rainbow[n % th.rainbow.len()] };
     let seg = |text: &str, fg: crate::render::Color, bg: crate::render::Color| -> Vec<(String, Style)> {
@@ -358,7 +358,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
             "tabs" if cfg.general.tabs => {
                 let c0 = if th.colorful { rainbow(0) } else { th.tab_active_bg };
                 let c1 = if th.colorful { rainbow(1) } else { th.tab_inactive_fg };
-                if deluxe {
+                if badges {
                     let mut v = seg("1 zsh", th.tab_active_fg, c0);
                     v.push((" ".into(), plain));
                     v.extend(seg("2 vim", c1, th.border_inactive));
@@ -419,7 +419,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
             if m.is_empty() {
                 continue;
             }
-            if deluxe && !matches!(name.as_str(), "tabs" | "hints" | "mode") {
+            if badges && !matches!(name.as_str(), "tabs" | "hints" | "mode") {
                 let mut text: String = m.iter().map(|(t, _)| t.as_str()).collect::<String>().trim().to_string();
                 if name == "logo" {
                     text = format!("{text} lazy");
@@ -428,12 +428,50 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
                 m = seg(&text, th.tab_active_fg, rainbow(idx));
             }
             if !out.is_empty() {
-                out.push((if deluxe { " " } else { "  " }.to_string(), plain));
+                out.push((if badges { " " } else { "  " }.to_string(), plain));
             }
             out.extend(m);
         }
         out
     };
+    if sb.style == "deluxe" {
+        use crate::bar::Seg;
+        let bar = th.bg;
+        let mut k = 0usize;
+        let mut segs = |list: &[String]| -> Vec<Seg> {
+            let mut out = Vec::new();
+            for name in list {
+                match name.as_str() {
+                    "tabs" if cfg.general.tabs => {
+                        let c0 = if th.colorful { rainbow(0) } else { th.accent };
+                        let c1 = if th.colorful { rainbow(1) } else { th.tab_inactive_fg };
+                        out.push(Seg::new("1 zsh", th.tab_active_fg, c0));
+                        out.push(Seg::plain("2 vim", c1, th.border_inactive));
+                    }
+                    "hints" => {
+                        let t: String = sample(name).into_iter().map(|(t, _)| t).collect();
+                        out.push(Seg::plain(t, th.muted, bar));
+                    }
+                    other => {
+                        let v = sample(other);
+                        if v.is_empty() {
+                            continue;
+                        }
+                        let mut t: String = v.into_iter().map(|(t, _)| t).collect::<String>().trim().to_string();
+                        if other == "logo" {
+                            t = format!("{t} lazy");
+                        }
+                        out.push(Seg::new(t, th.tab_active_fg, rainbow(k)));
+                        k += 1;
+                    }
+                }
+            }
+            out
+        };
+        let (l, c, rr) = (segs(&sb.left), segs(&sb.center), segs(&sb.right));
+        crate::bar::draw(f, r, bar, nerd, &l, &c, &rr);
+        return;
+    }
     let width = |v: &[(String, Style)]| v.iter().map(|(t, _)| str_width(t)).sum::<u16>();
     let (left, center, right) = (side(&sb.left), side(&sb.center), side(&sb.right));
     let mut x = r.x + 1;

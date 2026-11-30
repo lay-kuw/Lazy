@@ -30,8 +30,9 @@ shows you which keys you can press, so you don't need a cheat sheet.
   aurora, cafe, tokyo-night, tokyo-neon, cyber-city) that give each tab and
   pane its own color. Pick a symbol for the logo and the pane icons (flower,
   heart, star, sparkle, music, moon, diamond, shape); with `icons = "nerd"`
-  they become Nerd Font icons. Optional deluxe status bar with a colored
-  capsule for every item.
+  they become Nerd Font icons. The status bar comes in three styles: simple,
+  badges (a capsule per item), and deluxe (a filled bar of joined, colored
+  segments). Colorful themes paint pane frames with a gradient.
 
 > **Nerd Font icons** are drawn by the terminal on the machine you type on, so
 > the font only needs to be installed there (for example on your Mac), not on
@@ -218,7 +219,7 @@ pane_frames = true
 symbol = "flower"          # flower | heart | star | sparkle | music | moon | diamond | shape
 
 [status_bar]
-style = "simple"           # simple | deluxe
+style = "simple"           # simple | badges | deluxe
 position = "bottom"
 left = ["logo", "session", "tabs"]
 right = ["mode", "hints", "host", "time"]

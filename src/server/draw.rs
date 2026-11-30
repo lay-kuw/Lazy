@@ -138,8 +138,56 @@ impl Server {
         vec![span(format!(" {text} "), Style::new(fg, bg).bold())]
     }
 
-    fn deluxe(&self) -> bool {
-        self.cfg.status_bar.style == "deluxe"
+    /// The "badges" status style: every item in its own capsule.
+    fn badges(&self) -> bool {
+        self.cfg.status_bar.style == "badges"
+    }
+
+    /// Position-based color along the theme's rainbow, so neighbouring
+    /// frames flow into each other.
+    fn gradient(&self, x: u16, y: u16) -> Color {
+        let stops: Vec<(u8, u8, u8)> = self
+            .res
+            .theme
+            .rainbow
+            .iter()
+            .filter_map(|c| match c {
+                Color::Rgb(r, g, b) => Some((*r, *g, *b)),
+                _ => None,
+            })
+            .collect();
+        if stops.len() < 2 {
+            return self.res.theme.border_active;
+        }
+        let span = (self.cols as f32 + 2.0 * self.rows as f32).max(1.0);
+        let t = ((x as f32 + 2.0 * y as f32) / span).clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+        let i = (t.floor() as usize).min(stops.len() - 2);
+        let k = t - i as f32;
+        let (a, b) = (stops[i], stops[i + 1]);
+        let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * k).round() as u8;
+        Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
+    }
+
+    /// A color pulled towards the theme background (for inactive frames).
+    fn dimmed(&self, c: Color) -> Color {
+        match (c, self.res.theme.bg) {
+            (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {
+                let m = |p: u8, q: u8| ((p as u16 * 45 + q as u16 * 55) / 100) as u8;
+                Color::Rgb(m(r, br), m(g, bg), m(b, bb))
+            }
+            _ => c,
+        }
+    }
+
+    /// Recolor border cells with the gradient (colorful themes).
+    fn paint_cells(&self, f: &mut Frame, cells: &[(u16, u16)], bright: bool) {
+        for &(x, y) in cells {
+            let c = self.gradient(x, y);
+            let c = if bright { c } else { self.dimmed(c) };
+            if let Some(cell) = f.get_mut(x, y) {
+                cell.style.fg = c;
+            }
+        }
     }
 
     /// The theme's n-th rainbow color.
@@ -204,37 +252,58 @@ impl Server {
                     inactive_style
                 };
                 f.draw_box(*r, &b, st);
+                if th.colorful && !picked {
+                    let mut cells = Vec::new();
+                    for x in r.x..r.right() {
+                        cells.push((x, r.y));
+                        cells.push((x, r.bottom().saturating_sub(1)));
+                    }
+                    for y in r.y + 1..r.bottom().saturating_sub(1) {
+                        cells.push((r.x, y));
+                        cells.push((r.right().saturating_sub(1), y));
+                    }
+                    self.paint_cells(&mut f, &cells, is_active);
+                }
                 if let Some(p) = self.panes.get(id) {
                     let icon = self.pane_icon(n);
-                    // While scrolled back the badge needs the room: icon only.
-                    let scrolled =
-                        p.term.grid().display_offset() > 0 || (is_active && matches!(self.mode, Mode::Scroll));
                     let label = if resizing && is_active {
                         " ←↓↑→ resize ".to_string()
-                    } else if p.title.is_empty() || scrolled {
+                    } else if p.title.is_empty() {
                         format!(" {icon} ")
                     } else {
                         format!(" {icon} {} ", truncate(&p.title, r.w.saturating_sub(10)))
                     };
                     let ts = if is_active {
-                        Style::new(th.tab_active_fg, th.border_active).bold()
+                        let bg = if th.colorful { self.gradient(r.x + 2, r.y) } else { th.border_active };
+                        Style::new(th.tab_active_fg, bg).bold()
                     } else if th.colorful {
                         Style::fg(self.rainbow(n))
                     } else {
                         Style::fg(th.muted)
                     };
                     f.text(r.x + 2, r.y, &label, ts, r.right().saturating_sub(2));
-                    self.scroll_badge(&mut f, p, *r, true, is_active);
+                    self.scrollbar(&mut f, p, *r, true, is_active);
                 }
             }
         } else {
             if rects.len() > 1 {
                 let act = rects.iter().find(|(id, _)| *id == active).map(|(_, r)| *r);
                 draw_separators(&mut f, area, &rects, act, &b, active_style, inactive_style);
+                if th.colorful {
+                    let mut cells = Vec::new();
+                    for y in area.y..area.bottom() {
+                        for x in area.x..area.right() {
+                            if !rects.iter().any(|(_, r)| r.contains(x, y)) {
+                                cells.push((x, y));
+                            }
+                        }
+                    }
+                    self.paint_cells(&mut f, &cells, true);
+                }
             }
             for (id, r) in &rects {
                 if let Some(p) = self.panes.get(id) {
-                    self.scroll_badge(&mut f, p, *r, false, *id == active);
+                    self.scrollbar(&mut f, p, *r, false, *id == active);
                 }
             }
         }
@@ -261,9 +330,9 @@ impl Server {
     }
 
     /// "↑ 12/340" in the top right corner when a pane is scrolled back.
-    /// While a pane looks back in history: a scrollbar down its right edge
-    /// (on the frame when there is one) and a little badge in the top right.
-    fn scroll_badge(&self, f: &mut Frame, p: &Pane, outer: Rect, framed: bool, active: bool) {
+    /// While a pane looks back in history: a dotted rail down its right edge
+    /// (on the frame when there is one) with the theme's symbol as the knob.
+    fn scrollbar(&self, f: &mut Frame, p: &Pane, outer: Rect, framed: bool, active: bool) {
         let off = p.term.grid().display_offset();
         let in_scroll = active && matches!(self.mode, Mode::Scroll);
         if off == 0 && !in_scroll {
@@ -271,36 +340,28 @@ impl Server {
         }
         let th = &self.res.theme;
         let hist = p.term.grid().history_size().max(1);
-
-        // Scrollbar: the track spans the pane's rows; the thumb shows where we are.
         let (y0, y1) = if framed { (outer.y + 1, outer.bottom().saturating_sub(1)) } else { (outer.y, outer.bottom()) };
         let x = outer.right().saturating_sub(1);
         let rows = y1.saturating_sub(y0) as usize;
-        if rows >= 3 {
-            let total = hist + rows;
-            let thumb = (rows * rows / total).clamp(1, rows);
-            let top = (hist - off.min(hist)) * (rows - thumb) / hist;
-            for i in 0..rows {
-                let on = i >= top && i < top + thumb;
-                let (ch, st) = if on {
-                    ('┃', Style::fg(th.accent3).bold())
-                } else {
-                    ('│', Style::fg(if framed { th.border_inactive } else { th.muted }))
-                };
-                f.put(x, y0 + i as u16, ch, st);
-            }
+        if rows < 3 {
+            return;
         }
-
-        // Badge.
-        let label = if in_scroll {
-            format!(" {} scroll · {off} up ", self.res.icons.logo)
-        } else {
-            format!(" ↑ {off} lines up ")
-        };
-        let w = str_width(&label);
-        let right = if framed { outer.right().saturating_sub(3) } else { outer.right().saturating_sub(2) };
-        if right > outer.x + w + 4 {
-            f.text(right - w, outer.y, &label, Style::new(th.selected_fg, th.accent3).bold(), right);
+        let ascii = self.cfg.ui.icons == "ascii";
+        let total = hist + rows;
+        let thumb = (rows * rows / total).clamp(1, rows);
+        let top = (hist - off.min(hist)) * (rows - thumb) / hist;
+        let knob = top + thumb / 2;
+        for i in 0..rows {
+            let y = y0 + i as u16;
+            let color = if th.colorful { self.gradient(x, y) } else { th.accent };
+            if i == knob {
+                let icon = if ascii { "#" } else { self.res.icons.logo };
+                f.text(x, y, icon, Style::fg(color).bold(), x + 1);
+            } else if i >= top && i < top + thumb {
+                f.put(x, y, if ascii { '|' } else { '┃' }, Style::fg(color));
+            } else {
+                f.put(x, y, if ascii { ':' } else { '┊' }, Style::fg(th.muted));
+            }
         }
     }
 
@@ -337,12 +398,12 @@ impl Server {
                     // Colorful themes give each tab its own color.
                     let color = if th.colorful { self.rainbow(i) } else { th.tab_active_bg };
                     let mut spans = if i == self.active_tab {
-                        if self.deluxe() {
+                        if self.badges() {
                             self.segment(&label, th.tab_active_fg, color)
                         } else {
                             self.pill(&label, th.tab_active_fg, color)
                         }
-                    } else if self.deluxe() {
+                    } else if self.badges() {
                         self.segment(&label, if th.colorful { color } else { th.tab_inactive_fg }, th.border_inactive)
                     } else {
                         let fg = if th.colorful { color } else { th.tab_inactive_fg };
@@ -501,7 +562,7 @@ impl Server {
             .iter()
             .map(|n| {
                 let m = self.module(n);
-                if !self.deluxe() || m.is_empty() || matches!(n.as_str(), "tabs" | "hints" | "mode") {
+                if !self.badges() || m.is_empty() || matches!(n.as_str(), "tabs" | "hints" | "mode") {
                     return m;
                 }
                 // Deluxe: every module becomes a capsule in its own color.
@@ -528,7 +589,7 @@ impl Server {
         for (i, m) in mods.into_iter().enumerate() {
             if i > 0 {
                 if sep.is_empty() {
-                    let gap = if self.deluxe() { " " } else { "  " };
+                    let gap = if self.badges() { " " } else { "  " };
                     out.push(span(gap, Style::new(th.status_fg, th.status_bg)));
                 } else {
                     out.push(span(format!(" {sep} "), Style::new(th.muted, th.status_bg)));
@@ -539,7 +600,69 @@ impl Server {
         out
     }
 
+    /// Deluxe: the whole row filled, items as joined colored segments.
+    fn draw_status_deluxe(&mut self, f: &mut Frame, row: u16) {
+        use crate::bar::Seg;
+        let th = self.res.theme.clone();
+        let bar = th.bg;
+        let nerd = self.cfg.ui.icons == "nerd";
+        let mut k = 0usize;
+        let mut segs = |names: &[String]| -> Vec<Seg> {
+            let mut out = Vec::new();
+            for name in names {
+                match name.as_str() {
+                    "tabs" if !self.cfg.general.tabs && self.tabs.len() <= 1 => {}
+                    "tabs" => {
+                        for (i, t) in self.tabs.iter().enumerate() {
+                            let mut label = format!("{} {}", i + 1, truncate(&t.name, 14));
+                            if t.zoomed {
+                                label = format!("{label} {}", self.res.icons.zoom);
+                            }
+                            if t.activity && i != self.active_tab {
+                                label.push_str(" •");
+                            }
+                            let color = if th.colorful { self.rainbow(i) } else { th.accent };
+                            let seg = if i == self.active_tab {
+                                Seg::new(label, th.tab_active_fg, color)
+                            } else {
+                                let fg = if th.colorful { color } else { th.tab_inactive_fg };
+                                Seg::plain(label, fg, th.border_inactive)
+                            };
+                            out.push(seg.tag(Some(i)));
+                        }
+                    }
+                    other => {
+                        let m = self.module(other);
+                        if m.is_empty() {
+                            continue;
+                        }
+                        let mut text: String = m.iter().map(|s| s.text.as_str()).collect::<String>().trim().to_string();
+                        let tag = m[0].tab;
+                        if other == "hints" {
+                            out.push(Seg::plain(text, th.muted, bar).tag(tag));
+                            continue;
+                        }
+                        if other == "logo" {
+                            text = format!("{text} lazy");
+                        }
+                        out.push(Seg::new(text, th.tab_active_fg, self.rainbow(k)).tag(tag));
+                        k += 1;
+                    }
+                }
+            }
+            out
+        };
+        let sb = self.cfg.status_bar.clone();
+        let left = segs(&sb.left);
+        let center = segs(&sb.center);
+        let right = segs(&sb.right);
+        self.tab_hits = crate::bar::draw(f, Rect::new(0, row, self.cols, 1), bar, nerd, &left, &center, &right);
+    }
+
     fn draw_status(&mut self, f: &mut Frame, row: u16) {
+        if self.cfg.status_bar.style == "deluxe" {
+            return self.draw_status_deluxe(f, row);
+        }
         let th = self.res.theme.clone();
         f.fill(Rect::new(0, row, self.cols, 1), Style::new(th.status_fg, th.status_bg));
         let sb = self.cfg.status_bar.clone();

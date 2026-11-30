@@ -65,7 +65,7 @@ symbol = "flower"
 
 [status_bar]
 show = true
-# simple | deluxe (every item in its own colored capsule)
+# simple | badges (a capsule per item) | deluxe (a filled bar of colored segments)
 style = "simple"
 # top | bottom
 position = "bottom"

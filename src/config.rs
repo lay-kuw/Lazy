@@ -121,7 +121,7 @@ pub struct StatusBar {
     pub time_format: String,
     /// Shown by the `text` module.
     pub text: String,
-    /// simple | deluxe (colored capsules for every item)
+    /// simple | badges (a capsule per item) | deluxe (a filled, segmented bar)
     pub style: String,
 }
 
@@ -283,8 +283,8 @@ impl Config {
             errors.push(format!("[ui] truecolor = '{}' must be auto, always or never", self.ui.truecolor));
         }
 
-        if !["simple", "deluxe"].contains(&self.status_bar.style.as_str()) {
-            errors.push(format!("[status_bar] style = '{}' must be simple or deluxe", self.status_bar.style));
+        if !["simple", "badges", "deluxe"].contains(&self.status_bar.style.as_str()) {
+            errors.push(format!("[status_bar] style = '{}' must be simple, badges or deluxe", self.status_bar.style));
         }
         if !["top", "bottom"].contains(&self.status_bar.position.as_str()) {
             errors.push(format!("[status_bar] position = '{}' must be top or bottom", self.status_bar.position));
