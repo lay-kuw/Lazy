@@ -135,14 +135,7 @@ fn iconic(icon: &str, text: &str) -> String {
 
 impl Server {
     fn pill(&self, text: &str, fg: Color, bg: Color) -> Vec<Span> {
-        let i = &self.res.icons;
-        let body = Style::new(fg, bg).bold();
-        if i.pill_l.is_empty() {
-            vec![span(format!(" {text} "), body)]
-        } else {
-            let cap = Style::new(bg, self.res.theme.status_bg);
-            vec![span(i.pill_l, cap), span(text, body), span(i.pill_r, cap)]
-        }
+        vec![span(format!(" {text} "), Style::new(fg, bg).bold())]
     }
 
     pub fn compose(&mut self) -> Frame {
@@ -276,6 +269,7 @@ impl Server {
                 iconic(if ic.session == ic.logo { "" } else { ic.session }, &self.name),
                 Style::new(th.accent2, th.status_bg).bold(),
             )],
+            "tabs" if !self.cfg.general.tabs && self.tabs.len() <= 1 => vec![],
             "tabs" => {
                 let mut v = Vec::new();
                 for (i, t) in self.tabs.iter().enumerate() {
@@ -354,6 +348,72 @@ impl Server {
                 let i = panes.iter().position(|p| *p == self.tab().active).unwrap_or(0);
                 vec![span(iconic(ic.pane, &format!("{}/{}", i + 1, panes.len())), plain)]
             }
+            "cwd" => match &self.stats.cwd {
+                Some(p) => {
+                    let mut t = crate::sys::tilde(p);
+                    if crate::render::str_width(&t) > 28 {
+                        // Keep the last two parts of long paths.
+                        let parts: Vec<&str> = t.rsplitn(3, '/').collect();
+                        if parts.len() == 3 {
+                            t = format!("…/{}/{}", parts[1], parts[0]);
+                        }
+                    }
+                    vec![span(iconic(ic.folder, &t), plain)]
+                }
+                None => vec![],
+            },
+            "git" => match &self.stats.git {
+                Some(b) => {
+                    let label = if ic.git.is_empty() { format!("git:{b}") } else { iconic(ic.git, b) };
+                    vec![span(label, Style::new(th.accent2, th.status_bg))]
+                }
+                None => vec![],
+            },
+            "process" => match self.active_pane() {
+                Some(p) => vec![span(p.process.clone(), plain)],
+                None => vec![],
+            },
+            "clients" if self.clients.len() > 1 => {
+                let n = self.clients.len();
+                let label =
+                    if ic.people.is_empty() { format!("{n} attached") } else { iconic(ic.people, &n.to_string()) };
+                vec![span(label, Style::new(th.accent3, th.status_bg))]
+            }
+            "load" => match self.stats.load {
+                Some(l) => {
+                    let v = format!("{l:.2}");
+                    vec![span(if ic.load.is_empty() { format!("load {v}") } else { iconic(ic.load, &v) }, plain)]
+                }
+                None => vec![],
+            },
+            "mem" => match self.stats.mem {
+                Some(m) => {
+                    let v = format!("{m}%");
+                    let st = if m >= 90 { Style::new(th.warning, th.status_bg) } else { plain };
+                    vec![span(if ic.mem.is_empty() { format!("mem {v}") } else { iconic(ic.mem, &v) }, st)]
+                }
+                None => vec![],
+            },
+            "battery" => match self.stats.battery {
+                Some((pct, charging)) => {
+                    let plug = if charging { "+" } else { "" };
+                    let label = if ic.load.is_empty() {
+                        format!("bat {pct}%{plug}")
+                    } else {
+                        let glyph = match pct {
+                            0..=19 => "\u{f244}",
+                            20..=39 => "\u{f243}",
+                            40..=59 => "\u{f242}",
+                            60..=79 => "\u{f241}",
+                            _ => "\u{f240}",
+                        };
+                        format!("{glyph} {pct}%{plug}")
+                    };
+                    let st = if pct < 20 && !charging { Style::new(th.warning, th.status_bg) } else { plain };
+                    vec![span(label, st)]
+                }
+                None => vec![],
+            },
             "text" if !self.cfg.status_bar.text.is_empty() => vec![span(self.cfg.status_bar.text.clone(), plain)],
             other => match other.strip_prefix("text:") {
                 Some(t) => vec![span(t, plain)],
@@ -480,6 +540,10 @@ impl Server {
             (Action::KillSession, "end session"),
             (Action::Help, "all keys"),
         ] {
+            let tab_action = matches!(a, Action::NewTab | Action::PickTab | Action::RenameTab | Action::CloseTab);
+            if tab_action && !self.cfg.general.tabs && self.tabs.len() <= 1 {
+                continue;
+            }
             // Entries without a key still work from the menu.
             let k = km.key_for(a).map(|k| k.to_string()).unwrap_or_default();
             v.push((k, d.to_string(), a));

@@ -33,8 +33,46 @@ enum Screen {
     Manage,
     New,
     Settings,
+    Status,
     Ssh,
 }
+
+/// Which part of the status bar a module sits in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    Left,
+    Center,
+    Right,
+}
+
+impl Side {
+    fn name(self) -> &'static str {
+        match self {
+            Side::Left => "left",
+            Side::Center => "center",
+            Side::Right => "right",
+        }
+    }
+    fn next(self, back: bool) -> Side {
+        match (self, back) {
+            (Side::Left, false) | (Side::Right, true) => Side::Center,
+            (Side::Center, false) => Side::Right,
+            (Side::Center, true) => Side::Left,
+            (Side::Right, false) => Side::Left,
+            (Side::Left, true) => Side::Right,
+        }
+    }
+}
+
+/// The status bar being edited: position plus each module's place (None = off).
+struct StatusEdit {
+    /// 0 bottom, 1 top, 2 hidden
+    position: usize,
+    modules: Vec<(&'static str, Option<Side>)>,
+    sel: usize,
+}
+
+const POSITIONS: [&str; 3] = ["bottom", "top", "hidden"];
 
 enum Overlay {
     None,
@@ -74,6 +112,7 @@ enum Hit {
     Layout(usize),
     Create,
     Setting(usize),
+    Status(usize),
     Yes,
     No,
     Key(KeyCode),
@@ -95,6 +134,7 @@ struct App {
     settings: Vec<Setting>,
     settings_sel: usize,
     settings_dirty: bool,
+    status: StatusEdit,
     ssh_shell: String,
     message: Option<(String, bool)>,
     layouts: Vec<String>,
@@ -147,6 +187,7 @@ impl App {
             settings: Vec::new(),
             settings_sel: 0,
             settings_dirty: false,
+            status: StatusEdit { position: 0, modules: Vec::new(), sel: 0 },
             ssh_shell: shell::detect(),
             message: None,
             layouts,
@@ -177,32 +218,48 @@ impl App {
             let index = pick(&options, cur);
             Setting { label, options, index }
         };
-        let status = if !c.status_bar.show { "hidden".to_string() } else { c.status_bar.position.clone() };
         let mut prefixes = opt(&["Ctrl+a", "Ctrl+b", "Ctrl+Space", "Ctrl+s", "Ctrl+g"]);
         if !prefixes.contains(&c.keys.prefix) {
             prefixes.insert(0, c.keys.prefix.clone());
         }
+        let symbols: Vec<String> = theme::SYMBOLS.iter().map(|t| t.0.to_string()).collect();
+        let onoff = |b: bool| if b { "on" } else { "off" };
         self.settings = vec![
             mk("Theme", opt(theme::THEME_NAMES), &theme::normalize_name(&c.theme.name)),
+            mk("Symbol", symbols, &c.ui.symbol),
             mk("Icons", opt(&["unicode", "nerd", "ascii"]), &c.ui.icons),
-            mk(
-                "Tab style",
-                {
-                    let mut v = vec!["theme".to_string()];
-                    v.extend(theme::TAB_STYLES.iter().map(|t| t.0.to_string()));
-                    v
-                },
-                &c.ui.tab_style,
-            ),
             mk("Borders", opt(theme::BORDER_NAMES), &c.ui.border),
-            mk("Pane frames", opt(&["on", "off"]), if c.ui.pane_frames { "on" } else { "off" }),
-            mk("Single pane frame", opt(&["off", "on"]), if c.ui.single_pane_frame { "on" } else { "off" }),
-            mk("Status bar", opt(&["bottom", "top", "hidden"]), &status),
+            mk("Pane frames", opt(&["on", "off"]), onoff(c.ui.pane_frames)),
+            mk("Single pane frame", opt(&["off", "on"]), onoff(c.ui.single_pane_frame)),
+            mk("Tabs", opt(&["on", "off"]), onoff(c.general.tabs)),
             mk("Key style", opt(&["prefix", "direct"]), &c.keys.style),
             mk("Prefix key", prefixes, &c.keys.prefix),
-            mk("Mouse", opt(&["on", "off"]), if c.general.mouse { "on" } else { "off" }),
-            mk("Default layout", self.layouts.clone(), &c.general.default_layout),
+            mk("Mouse", opt(&["on", "off"]), onoff(c.general.mouse)),
         ];
+        let sb = &c.status_bar;
+        let place = |m: &str| {
+            let has = |l: &[String]| l.iter().any(|x| x == m);
+            if has(&sb.left) {
+                Some(Side::Left)
+            } else if has(&sb.center) {
+                Some(Side::Center)
+            } else if has(&sb.right) {
+                Some(Side::Right)
+            } else {
+                None
+            }
+        };
+        self.status = StatusEdit {
+            position: if !sb.show {
+                2
+            } else if sb.position == "top" {
+                1
+            } else {
+                0
+            },
+            modules: crate::config::STATUS_MODULES.iter().map(|m| (*m, place(m))).collect(),
+            sel: 0,
+        };
     }
 
     fn setting(&self, label: &str) -> &str {
@@ -214,22 +271,31 @@ impl App {
     fn edited_config(&self) -> Config {
         let mut c = self.cfg.clone();
         c.theme.name = self.setting("Theme").into();
+        c.ui.symbol = self.setting("Symbol").into();
         c.ui.icons = self.setting("Icons").into();
         c.ui.border = self.setting("Borders").into();
-        c.ui.tab_style = self.setting("Tab style").into();
         c.ui.pane_frames = self.setting("Pane frames") == "on";
         c.ui.single_pane_frame = self.setting("Single pane frame") == "on";
-        match self.setting("Status bar") {
-            "hidden" => c.status_bar.show = false,
-            pos => {
-                c.status_bar.show = true;
-                c.status_bar.position = pos.into();
-            }
-        }
+        c.general.tabs = self.setting("Tabs") == "on";
         c.keys.style = self.setting("Key style").into();
         c.keys.prefix = self.setting("Prefix key").into();
         c.general.mouse = self.setting("Mouse") == "on";
-        c.general.default_layout = self.setting("Default layout").into();
+        let st = &self.status;
+        c.status_bar.show = st.position != 2;
+        if st.position != 2 {
+            c.status_bar.position = POSITIONS[st.position].into();
+        }
+        // Modules go in list order; free text entries from the config stay at the end.
+        let old = self.cfg.status_bar.clone();
+        let list = |side: Side, before: &[String]| -> Vec<String> {
+            let mut v: Vec<String> =
+                st.modules.iter().filter(|(_, s)| *s == Some(side)).map(|(m, _)| m.to_string()).collect();
+            v.extend(before.iter().filter(|m| m.starts_with("text:")).cloned());
+            v
+        };
+        c.status_bar.left = list(Side::Left, &old.left);
+        c.status_bar.center = list(Side::Center, &old.center);
+        c.status_bar.right = list(Side::Right, &old.right);
         c
     }
 
@@ -237,19 +303,23 @@ impl App {
         let c = self.edited_config();
         let s = |v: &str| toml::Value::String(v.to_string());
         let b = toml::Value::Boolean;
+        let arr = |v: &[String]| toml::Value::Array(v.iter().map(|x| toml::Value::String(x.clone())).collect());
         let values = vec![
             ("theme", "name", s(&c.theme.name)),
             ("ui", "icons", s(&c.ui.icons)),
             ("ui", "border", s(&c.ui.border)),
-            ("ui", "tab_style", s(&c.ui.tab_style)),
+            ("ui", "symbol", s(&c.ui.symbol)),
             ("ui", "pane_frames", b(c.ui.pane_frames)),
             ("ui", "single_pane_frame", b(c.ui.single_pane_frame)),
+            ("general", "tabs", b(c.general.tabs)),
             ("status_bar", "show", b(c.status_bar.show)),
+            ("status_bar", "left", arr(&c.status_bar.left)),
+            ("status_bar", "center", arr(&c.status_bar.center)),
+            ("status_bar", "right", arr(&c.status_bar.right)),
             ("status_bar", "position", s(&c.status_bar.position)),
             ("keys", "style", s(&c.keys.style)),
             ("keys", "prefix", s(&c.keys.prefix)),
             ("general", "mouse", b(c.general.mouse)),
-            ("general", "default_layout", s(&c.general.default_layout)),
         ];
         match crate::config::write_values(&values) {
             Ok(path) => {
@@ -272,7 +342,11 @@ impl App {
 
     fn draw(&mut self, f: &mut Frame) {
         // Settings preview the edited theme live.
-        let res = if self.screen == Screen::Settings { self.edited_config().resolved() } else { self.res.clone() };
+        let res = if matches!(self.screen, Screen::Settings | Screen::Status) {
+            self.edited_config().resolved()
+        } else {
+            self.res.clone()
+        };
         let th = &res.theme;
         self.hits.borrow_mut().clear();
         f.fill(f.area(), Style::new(th.menu_fg, th.menu_bg));
@@ -281,6 +355,7 @@ impl App {
             Screen::Manage => self.draw_list(f, &res, "Sessions", true),
             Screen::New => self.draw_new(f, &res),
             Screen::Settings => self.draw_settings(f, &res),
+            Screen::Status => self.draw_status(f, &res),
             Screen::Ssh => self.draw_ssh(f, &res),
         };
         let hints = match &self.overlay {
@@ -301,6 +376,7 @@ impl App {
             let code = match label.as_str() {
                 "esc" => Some(KeyCode::Esc),
                 "⏎" => Some(KeyCode::Enter),
+                "space" => Some(KeyCode::Char(' ')),
                 l if l.chars().count() == 1 => l.chars().next().map(KeyCode::Char),
                 _ => None,
             };
@@ -490,56 +566,46 @@ impl App {
 
     fn draw_settings(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
         let th = &res.theme;
-        let rows = self.settings.len() as u16 + 3;
-        let card = self.card(f, 74, rows + 13);
+        let n = self.settings.len();
+        let card = self.card(f, 74, n as u16 + 16);
         f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
         let title = if self.settings_dirty { " Settings  • unsaved " } else { " Settings " };
         f.text(card.x + 2, card.y, title, Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
         let direct = self.setting("Key style") == "direct";
         let mut y = inner.y;
-        let total = self.settings.len() + 2;
-        for (i, s) in self.settings.iter().enumerate() {
-            let disabled = s.label == "Prefix key" && direct;
-            let value =
-                if disabled { "— (direct style)".to_string() } else { format!("‹ {} ›", s.options[s.index]) };
-            widgets::setting_row(
-                f,
-                res,
-                Rect::new(inner.x, y, inner.w, 1),
-                s.label,
-                &value,
-                i == self.settings_sel,
-                disabled,
-            );
-            self.hit(Rect::new(inner.x, y, inner.w, 1), Hit::Setting(i));
+        for (i, st) in self.settings.iter().enumerate() {
+            let disabled = st.label == "Prefix key" && direct;
+            let cur = &st.options[st.index];
+            let value = if disabled {
+                "— (direct style)".to_string()
+            } else if st.label == "Symbol" {
+                let glyph = theme::symbol(cur).map(|(l, _)| l).unwrap_or("");
+                format!("‹ {glyph} {cur} ›")
+            } else {
+                format!("‹ {cur} ›")
+            };
+            let r = Rect::new(inner.x, y, inner.w, 1);
+            widgets::setting_row(f, res, r, st.label, &value, i == self.settings_sel, disabled);
+            self.hit(r, Hit::Setting(i));
             y += 1;
         }
+        let on = self.status.modules.iter().filter(|(_, s)| s.is_some()).count();
+        let pos = POSITIONS[self.status.position];
         let ssh_state = if shell::is_installed(&self.ssh_shell) { "on" } else { "off" };
-        widgets::setting_row(
-            f,
-            res,
-            Rect::new(inner.x, y, inner.w, 1),
-            "SSH autostart",
-            &format!("{ssh_state} · open ›"),
-            self.settings_sel == self.settings.len(),
-            false,
-        );
-        self.hit(Rect::new(inner.x, y, inner.w, 1), Hit::Setting(self.settings.len()));
-        y += 1;
-        widgets::setting_row(
-            f,
-            res,
-            Rect::new(inner.x, y, inner.w, 1),
-            "Save",
-            "write config.toml ✓",
-            self.settings_sel == total - 1,
-            false,
-        );
-        self.hit(Rect::new(inner.x, y, inner.w, 1), Hit::Setting(total - 1));
-        y += 1;
+        let specials = [
+            ("Status bar", format!("{pos} · {on} items · open ›")),
+            ("SSH autostart", format!("{ssh_state} · open ›")),
+            ("Save", "write config.toml ✓".to_string()),
+        ];
+        for (k, (label, value)) in specials.iter().enumerate() {
+            let r = Rect::new(inner.x, y, inner.w, 1);
+            widgets::setting_row(f, res, r, label, value, self.settings_sel == n + k, false);
+            self.hit(r, Hit::Setting(n + k));
+            y += 1;
+        }
         // Tips for the choices that depend on the terminal you type in.
-        let tip = if direct && cfg!(target_os = "macos") || direct && std::env::var_os("SSH_TTY").is_some() {
+        let tip = if direct && (cfg!(target_os = "macos") || std::env::var_os("SSH_TTY").is_some()) {
             "Mac: turn on \"Option as Meta/Alt\" in your terminal for Alt keys"
         } else if self.setting("Icons") == "nerd" {
             "Nerd icons need a Nerd Font in the terminal you type in (not on the server)"
@@ -557,10 +623,51 @@ impl App {
         f.text(inner.x, y, "Preview", Style::new(th.accent2, th.menu_bg).bold(), inner.right());
         widgets::preview(f, res, &self.edited_config(), Rect::new(inner.x, y + 1, inner.w, 8));
 
-        if self.settings_sel < self.settings.len() {
+        if self.settings_sel < n {
             vec![("↑↓", "move"), ("←→", "change"), ("⏎", "save"), ("esc", "back")]
         } else {
             vec![("↑↓", "move"), ("⏎", "open"), ("esc", "back")]
+        }
+    }
+
+    fn draw_status(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
+        let th = &res.theme;
+        let st = &self.status;
+        let rows = st.modules.len() + 1;
+        let card = self.card(f, 64, rows as u16 + 8);
+        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        f.text(card.x + 2, card.y, " Status bar ", Style::new(th.accent, th.menu_bg).bold(), card.right());
+        let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(4));
+        // Rows that fit, scrolled to keep the selection visible; 3 lines for the preview.
+        let visible = (inner.h.saturating_sub(3) as usize).max(1);
+        let start = st.sel.saturating_sub(visible - 1);
+        for (row, i) in (start..rows).take(visible).enumerate() {
+            let r = Rect::new(inner.x, inner.y + row as u16, inner.w, 1);
+            let sel = i == st.sel;
+            if i == 0 {
+                let v = format!("‹ {} ›", POSITIONS[st.position]);
+                widgets::setting_row_at(f, res, r, "Position", &v, sel, false, 34);
+            } else {
+                let (m, side) = st.modules[i - 1];
+                let check = if side.is_some() { "[✓]" } else { "[ ]" };
+                let label = format!("{check} {}", crate::config::module_label(m));
+                let v = side.map(|s| format!("‹ {} ›", s.name())).unwrap_or_default();
+                widgets::setting_row_at(f, res, r, &label, &v, sel, side.is_none(), 34);
+            }
+            self.hit(r, Hit::Status(i));
+        }
+        let py = inner.y + visible as u16 + 1;
+        f.text(inner.x, py, "Preview", Style::new(th.accent2, th.menu_bg).bold(), inner.right());
+        let cfg = self.edited_config();
+        if cfg.status_bar.show {
+            widgets::status_preview(f, res, &cfg, Rect::new(inner.x, py + 1, inner.w, 1));
+        } else {
+            f.text(inner.x, py + 1, "(hidden)", Style::new(th.muted, th.menu_bg), inner.right());
+        }
+        if st.sel == 0 {
+            vec![("↑↓", "move"), ("←→", "position"), ("esc", "back")]
+        } else {
+            vec![("↑↓", "move"), ("space", "on/off"), ("←→", "left/center/right"), ("esc", "back")]
         }
     }
 
@@ -674,6 +781,7 @@ impl App {
             Screen::New => self.key_new(k),
             Screen::Settings => self.key_settings(k),
             Screen::Ssh => self.key_ssh(k),
+            Screen::Status => self.key_status(k),
         }
     }
 
@@ -851,7 +959,8 @@ impl App {
     }
 
     fn key_settings(&mut self, k: KeyEvent) -> Option<MenuResult> {
-        let total = self.settings.len() + 2;
+        let n = self.settings.len();
+        let total = n + 3;
         let direct = self.setting("Key style") == "direct";
         let skip = |app: &App, i: usize| direct && app.settings.get(i).is_some_and(|s| s.label == "Prefix key");
         match k.code {
@@ -878,19 +987,57 @@ impl App {
                 }
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') | KeyCode::Char(' ')
-                if self.settings_sel < self.settings.len() =>
+                if self.settings_sel < n =>
             {
                 let s = &mut self.settings[self.settings_sel];
-                let n = s.options.len();
+                let len = s.options.len();
                 s.index = if matches!(k.code, KeyCode::Left | KeyCode::Char('h')) {
-                    (s.index + n - 1) % n
+                    (s.index + len - 1) % len
                 } else {
-                    (s.index + 1) % n
+                    (s.index + 1) % len
                 };
                 self.settings_dirty = true;
             }
-            KeyCode::Enter | KeyCode::Right if self.settings_sel == self.settings.len() => self.screen = Screen::Ssh,
+            KeyCode::Enter | KeyCode::Right if self.settings_sel == n => {
+                self.status.sel = 0;
+                self.screen = Screen::Status;
+            }
+            KeyCode::Enter | KeyCode::Right if self.settings_sel == n + 1 => self.screen = Screen::Ssh,
             KeyCode::Enter => self.save_settings(),
+            _ => {}
+        }
+        None
+    }
+
+    fn key_status(&mut self, k: KeyEvent) -> Option<MenuResult> {
+        let rows = self.status.modules.len() + 1;
+        let st = &mut self.status;
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Settings,
+            KeyCode::Up | KeyCode::Char('k') => st.sel = (st.sel + rows - 1) % rows,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => st.sel = (st.sel + 1) % rows,
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') => {
+                let back = matches!(k.code, KeyCode::Left | KeyCode::Char('h'));
+                if st.sel == 0 {
+                    st.position = if back { (st.position + 2) % 3 } else { (st.position + 1) % 3 };
+                } else if let Some(side) = st.modules[st.sel - 1].1 {
+                    st.modules[st.sel - 1].1 = Some(side.next(back));
+                }
+                self.settings_dirty = true;
+            }
+            KeyCode::Char(' ') | KeyCode::Enter => {
+                if st.sel == 0 {
+                    st.position = (st.position + 1) % 3;
+                } else {
+                    let (m, side) = st.modules[st.sel - 1];
+                    st.modules[st.sel - 1].1 = match side {
+                        Some(_) => None,
+                        None if matches!(m, "logo" | "session" | "tabs") => Some(Side::Left),
+                        None => Some(Side::Right),
+                    };
+                }
+                self.settings_dirty = true;
+            }
             _ => {}
         }
         None
@@ -936,6 +1083,7 @@ impl App {
                 (Some(Hit::Main(i)), Screen::Main) => self.main_sel = i,
                 (Some(Hit::Session(i)), Screen::Manage) => self.list_sel = i,
                 (Some(Hit::Setting(i)), Screen::Settings) => self.settings_sel = i,
+                (Some(Hit::Status(i)), Screen::Status) => self.status.sel = i,
                 _ => {}
             },
             MouseEventKind::Down(MouseButton::Left) => match hit {
@@ -961,6 +1109,10 @@ impl App {
                 Some(Hit::Create) => {
                     self.form.field = 3;
                     return self.key(key(KeyCode::Enter));
+                }
+                Some(Hit::Status(i)) => {
+                    self.status.sel = i;
+                    return self.key(key(KeyCode::Char(' ')));
                 }
                 Some(Hit::Setting(i)) => {
                     if self.settings_sel != i {

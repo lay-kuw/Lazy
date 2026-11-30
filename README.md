@@ -25,10 +25,11 @@ shows you which keys you can press, so you don't need a cheat sheet.
 - **Made for SSH.** Sessions live in a background server, so they survive
   detaching and dropped connections. You can opt in to showing the menu when
   you log in over SSH.
-- **A pastel look by default.** Seven built-in themes (sakura, lavender,
-  mint, tokyo-night, tokyo-neon, cyber-city, mono). Each has its own colors,
-  logo, pane icons and tab shape. Icons can be Nerd Font, Unicode or ASCII,
-  and there are five border styles.
+- **A pastel look by default.** Seven color themes (sakura, lavender, mint,
+  tokyo-night, tokyo-neon, cyber-city, mono), and a symbol of your choice for
+  the logo and the pane icons (flower, heart, star, sparkle, music, moon,
+  diamond, shape). Icons can be Nerd Font, Unicode or ASCII, and there are
+  five border styles.
 
 > **Nerd Font icons** are drawn by the terminal on the machine you type on, so
 > the font only needs to be installed there (for example on your Mac), not on
@@ -142,11 +143,26 @@ With `keys.style = "direct"`, these work without a prefix: `Alt+n` (new pane),
 > If you'd rather not change the terminal, keep `keys.style = "prefix"`, or
 > bind the actions to other keys under `[keys.direct_bindings]`.
 
-**Mouse:** click the ✿ logo or the hint in the status bar to open the menu
-(click an entry to run it), click to focus a pane or tab, drag a border to resize, drag to
-select and copy (through OSC 52), double-click to select a word, and scroll the
+Prefer panes only? Set `general.tabs = false` (or **Tabs: off** in
+`lazy config`). That hides the tab bar and the tab keys.
+
+The status bar is set up in `lazy config` → **Status bar**: tick the items
+you want and choose left, center or right for each. Besides session, tabs,
+host and time, it can show the current directory, the git branch, the running
+program, CPU load, memory, battery, the date, the ssh indicator, other people
+attached, and your own text.
+
+**Mouse:** click the logo or the hint in the status bar to open the menu
+(click an entry to run it), click to focus a pane or tab, drag a border to
+resize, drag to select and copy, double-click to select a word, and scroll the
 wheel to go back through history. Hold Shift to select inside apps that use
 the mouse.
+
+> **Copying** sends the selection to your clipboard with the OSC 52 escape
+> sequence, so it works over SSH, but only if your terminal supports OSC 52.
+> Most do (iTerm2, kitty, WezTerm, Ghostty, Alacritty, Windows Terminal). In
+> Terminal.app, or any terminal without it, hold the terminal's own
+> select-modifier (often Option or Shift) and drag to use its native selection.
 
 **Scroll / copy mode** (`Ctrl+a [`): `↑↓`/`jk`, `PgUp`/`PgDn`, `g`/`G`,
 `v` to select, `V` to select lines, `y` to copy, `q` to leave.
@@ -195,12 +211,14 @@ accent = "#f5a9c9"         # override any color
 icons = "unicode"          # nerd | unicode | ascii
 border = "rounded"         # rounded | single | bold | double | ascii
 pane_frames = true
-tab_style = "theme"        # theme | round | slant | trapezoid | arrow | flame | pixel | flat (shapes need nerd icons)
+symbol = "flower"          # flower | heart | star | sparkle | music | moon | diamond | shape
 
 [status_bar]
 position = "bottom"
 left = ["logo", "session", "tabs"]
-right = ["mode", "hints", "host", "time"]   # also: user, date, ssh, pane, text, "text:…"
+right = ["mode", "hints", "host", "time"]
+# all modules: logo, session, tabs, mode, hints, cwd, git, process, pane, user, host,
+# ssh, clients, load, mem, battery, date, time, text, "text:anything"
 
 [keys]
 style = "prefix"           # prefix | direct

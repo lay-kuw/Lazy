@@ -25,19 +25,6 @@ pub struct Theme {
     pub selected_fg: Color,
     pub selected_bg: Color,
     pub warning: Color,
-    pub deco: Deco,
-}
-
-/// The little touches that make each theme its own.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Deco {
-    /// Logo with plain Unicode / with a Nerd Font.
-    pub logo: &'static str,
-    pub logo_nerd: &'static str,
-    /// One icon per pane, in order.
-    pub pane_icons: &'static [&'static str],
-    /// Shape of the active tab (see [`TAB_STYLES`]); needs a Nerd Font.
-    pub tab_style: &'static str,
 }
 
 const fn hex(v: u32) -> Color {
@@ -46,20 +33,20 @@ const fn hex(v: u32) -> Color {
 
 pub const THEME_NAMES: &[&str] = &["sakura", "lavender", "mint", "tokyo-night", "tokyo-neon", "cyber-city", "mono"];
 
-/// Tab shapes: (name, left cap, right cap). The caps are Nerd Font
-/// powerline glyphs; without a Nerd Font every style is a flat block.
-pub const TAB_STYLES: &[(&str, &str, &str)] = &[
-    ("round", "\u{e0b6}", "\u{e0b4}"),
-    ("slant", "\u{e0ba}", "\u{e0bc}"),
-    ("trapezoid", "\u{e0be}", "\u{e0b8}"),
-    ("arrow", "\u{e0b2}", "\u{e0b0}"),
-    ("flame", "\u{e0c2}", "\u{e0c0}"),
-    ("pixel", "\u{e0c6}", "\u{e0c4}"),
-    ("flat", "", ""),
+/// Symbols: (name, logo, pane icons). Plain Unicode, so they show in any font.
+pub const SYMBOLS: &[(&str, &str, &[&str])] = &[
+    ("flower", "✿", &["✿", "❀", "✾", "❁", "✽", "❃"]),
+    ("heart", "♥", &["♥", "♡", "❥", "❦", "❧", "ღ"]),
+    ("star", "★", &["★", "☆", "✦", "✧", "✶", "✷"]),
+    ("sparkle", "✦", &["✦", "✧", "⋆", "✶", "✷", "✸"]),
+    ("music", "♪", &["♪", "♫", "♩", "♬", "♭", "♯"]),
+    ("moon", "☾", &["☾", "☽", "✦", "✧", "⋆", "✶"]),
+    ("diamond", "◆", &["◆", "◇", "❖", "◈", "⬥", "⬦"]),
+    ("shape", "●", &["●", "◆", "■", "▲", "◉", "◈"]),
 ];
 
-pub fn tab_caps(style: &str) -> Option<(&'static str, &'static str)> {
-    TAB_STYLES.iter().find(|(n, _, _)| *n == style).map(|(_, l, r)| (*l, *r))
+pub fn symbol(name: &str) -> Option<(&'static str, &'static [&'static str])> {
+    SYMBOLS.iter().find(|(n, _, _)| *n == name).map(|(_, l, p)| (*l, *p))
 }
 
 /// The colors a theme is made from; the rest is derived.
@@ -76,7 +63,7 @@ struct Palette {
     warning: u32,
 }
 
-fn from_palette(name: &str, p: Palette, deco: Deco) -> Theme {
+fn from_palette(name: &str, p: Palette) -> Theme {
     Theme {
         name: name.into(),
         bg: hex(p.bg),
@@ -98,7 +85,6 @@ fn from_palette(name: &str, p: Palette, deco: Deco) -> Theme {
         selected_fg: hex(p.bg),
         selected_bg: hex(p.accent),
         warning: hex(p.warning),
-        deco,
     }
 }
 
@@ -126,12 +112,6 @@ impl Theme {
                     status_fg: 0xd9cfe0,
                     warning: 0xffb4a2,
                 },
-                Deco {
-                    logo: "♥",
-                    logo_nerd: "\u{f004}",
-                    pane_icons: &["✿", "❀", "✾", "❁", "✽", "❃"],
-                    tab_style: "round",
-                },
             ),
             "lavender" => from_palette(
                 "lavender",
@@ -146,12 +126,6 @@ impl Theme {
                     tab_fg: 0xaba5c8,
                     status_fg: 0xd5d0ec,
                     warning: 0xffb4a2,
-                },
-                Deco {
-                    logo: "★",
-                    logo_nerd: "\u{f005}",
-                    pane_icons: &["★", "✦", "✧", "✶", "✷", "✸"],
-                    tab_style: "slant",
                 },
             ),
             "mint" => from_palette(
@@ -168,12 +142,6 @@ impl Theme {
                     status_fg: 0xcfe6df,
                     warning: 0xffb4a2,
                 },
-                Deco {
-                    logo: "♪",
-                    logo_nerd: "\u{f001}",
-                    pane_icons: &["♪", "♫", "♩", "♬", "✧", "✦"],
-                    tab_style: "trapezoid",
-                },
             ),
             "tokyo-night" => from_palette(
                 "tokyo-night",
@@ -188,12 +156,6 @@ impl Theme {
                     tab_fg: 0xa9b1d6,
                     status_fg: 0xa9b1d6,
                     warning: 0xf7768e,
-                },
-                Deco {
-                    logo: "☾",
-                    logo_nerd: "\u{f186}",
-                    pane_icons: &["☾", "✦", "✧", "⋆", "✶", "✷"],
-                    tab_style: "arrow",
                 },
             ),
             "tokyo-neon" => from_palette(
@@ -210,12 +172,6 @@ impl Theme {
                     status_fg: 0xd9ccf5,
                     warning: 0xffb86c,
                 },
-                Deco {
-                    logo: "✦",
-                    logo_nerd: "\u{f0e7}",
-                    pane_icons: &["◆", "◇", "❖", "✦", "✧", "◈"],
-                    tab_style: "flame",
-                },
             ),
             "cyber-city" => from_palette(
                 "cyber-city",
@@ -230,12 +186,6 @@ impl Theme {
                     tab_fg: 0x9fb3c8,
                     status_fg: 0xc5d4e3,
                     warning: 0xff5c5c,
-                },
-                Deco {
-                    logo: "▲",
-                    logo_nerd: "\u{f1ad}",
-                    pane_icons: &["▲", "■", "●", "◆", "▼", "✚"],
-                    tab_style: "pixel",
                 },
             ),
             // Only the 16 base colors: safe on any terminal.
@@ -260,12 +210,6 @@ impl Theme {
                 selected_fg: Color::Idx(0),
                 selected_bg: Color::Idx(13),
                 warning: Color::Idx(9),
-                deco: Deco {
-                    logo: "◆",
-                    logo_nerd: "\u{f120}",
-                    pane_icons: &["●", "◆", "■", "▲", "◉", "◈"],
-                    tab_style: "flat",
-                },
             },
             _ => return None,
         };
@@ -400,11 +344,13 @@ pub struct Icons {
     pub clock: &'static str,
     pub ssh: &'static str,
     pub zoom: &'static str,
-    /// One icon per pane, in order (taken from the theme).
+    pub folder: &'static str,
+    pub git: &'static str,
+    pub load: &'static str,
+    pub mem: &'static str,
+    pub people: &'static str,
+    /// One icon per pane, in order (taken from the chosen symbol).
     pub pane_icons: &'static [&'static str],
-    /// Caps around the active tab (taken from the theme's tab style).
-    pub pill_l: &'static str,
-    pub pill_r: &'static str,
     pub pointer: &'static str,
     pub dot_on: &'static str,
     pub dot_off: &'static str,
@@ -427,8 +373,11 @@ impl Icons {
                 clock: "\u{f017}",
                 ssh: "\u{f0c1}",
                 zoom: "\u{f065}",
-                pill_l: "\u{e0b6}",
-                pill_r: "\u{e0b4}",
+                folder: "\u{f07b}",
+                git: "\u{e0a0}",
+                load: "\u{f0e4}",
+                mem: "\u{f2db}",
+                people: "\u{f0c0}",
                 pointer: "\u{f054}",
                 dot_on: "\u{f111}",
                 dot_off: "\u{f10c}",
@@ -440,15 +389,18 @@ impl Icons {
             IconSet::Unicode => Icons {
                 logo: "✿",
                 pane_icons: &["✿", "❀", "✾", "❁", "✽", "❃"],
-                session: "❀",
+                session: "",
                 pane: "▦",
                 host: "⌂",
                 user: "☺",
                 clock: "◷",
                 ssh: "⇄",
                 zoom: "⤢",
-                pill_l: "",
-                pill_r: "",
+                folder: "",
+                git: "⎇",
+                load: "",
+                mem: "",
+                people: "☺",
                 pointer: "▸",
                 dot_on: "●",
                 dot_off: "○",
@@ -467,8 +419,11 @@ impl Icons {
                 clock: "",
                 ssh: "ssh",
                 zoom: "[Z]",
-                pill_l: "",
-                pill_r: "",
+                folder: "",
+                git: "",
+                load: "",
+                mem: "",
+                people: "",
                 pointer: ">",
                 dot_on: "*",
                 dot_off: "o",
@@ -539,10 +494,8 @@ mod tests {
         for n in BORDER_NAMES {
             assert!(border(n).is_some(), "{n}");
         }
-        for n in THEME_NAMES {
-            let t = Theme::builtin(n).unwrap();
-            assert!(tab_caps(t.deco.tab_style).is_some(), "{n}");
-            assert!(!t.deco.pane_icons.is_empty(), "{n}");
+        for (n, _, icons) in SYMBOLS {
+            assert!(icons.len() >= 6, "{n}");
         }
         assert_eq!(Theme::builtin("Tokyo Night").unwrap().name, "tokyo-night");
     }

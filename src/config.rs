@@ -36,6 +36,8 @@ pub struct General {
     pub copy_on_select: bool,
     /// Names offered for new sessions, in order. Empty: the built-in list.
     pub session_names: Vec<String>,
+    /// Tabs on or off. Off: one screen of panes, no tab keys or tab bar.
+    pub tabs: bool,
 }
 
 impl Default for General {
@@ -47,6 +49,7 @@ impl Default for General {
             mouse: true,
             copy_on_select: true,
             session_names: Vec::new(),
+            tabs: true,
         }
     }
 }
@@ -80,9 +83,8 @@ pub struct Ui {
     pub truecolor: String,
     /// Show the little key popup after pressing the prefix.
     pub hints_popup: bool,
-    /// Shape of the active tab: theme (the theme's own), round, slant,
-    /// trapezoid, arrow, flame, pixel or flat. Shapes need a Nerd Font.
-    pub tab_style: String,
+    /// The little symbol used for the logo and the pane icons (see `theme::SYMBOLS`).
+    pub symbol: String,
 }
 
 impl Default for Ui {
@@ -95,7 +97,7 @@ impl Default for Ui {
             logo: true,
             truecolor: "auto".into(),
             hints_popup: true,
-            tab_style: "theme".into(),
+            symbol: "flower".into(),
         }
     }
 }
@@ -116,8 +118,36 @@ pub struct StatusBar {
     pub text: String,
 }
 
-pub const STATUS_MODULES: &[&str] =
-    &["logo", "session", "tabs", "mode", "hints", "host", "user", "time", "date", "ssh", "pane", "text"];
+/// Every status bar module, in the order the settings screen lists them.
+pub const STATUS_MODULES: &[&str] = &[
+    "logo", "session", "tabs", "mode", "hints", "cwd", "git", "process", "pane", "user", "host", "ssh", "clients",
+    "load", "mem", "battery", "date", "time", "text",
+];
+
+pub fn module_label(m: &str) -> &'static str {
+    match m {
+        "logo" => "logo (symbol)",
+        "session" => "session name",
+        "tabs" => "tabs",
+        "mode" => "mode (resize / scroll)",
+        "hints" => "key hint & messages",
+        "cwd" => "current directory",
+        "git" => "git branch",
+        "process" => "running program",
+        "pane" => "pane number",
+        "user" => "user name",
+        "host" => "host name",
+        "ssh" => "ssh indicator",
+        "clients" => "other people attached",
+        "load" => "cpu load",
+        "mem" => "memory use",
+        "battery" => "battery",
+        "date" => "date",
+        "time" => "time",
+        "text" => "your text",
+        _ => "",
+    }
+}
 
 impl Default for StatusBar {
     fn default() -> Self {
@@ -230,16 +260,15 @@ impl Config {
             ));
             theme::border("rounded").unwrap()
         });
-        let tab_style = if self.ui.tab_style == "theme" { theme.deco.tab_style } else { self.ui.tab_style.as_str() };
-        let caps = theme::tab_caps(tab_style).unwrap_or_else(|| {
-            let names: Vec<&str> = theme::TAB_STYLES.iter().map(|t| t.0).collect();
+        let (logo, pane_icons) = theme::symbol(&self.ui.symbol).unwrap_or_else(|| {
+            let names: Vec<&str> = theme::SYMBOLS.iter().map(|t| t.0).collect();
             errors.push(format!(
-                "[ui] tab_style = '{}'{} must be theme or one of: {}",
-                self.ui.tab_style,
-                suggest(&self.ui.tab_style, &names),
+                "[ui] symbol = '{}'{} must be one of: {}",
+                self.ui.symbol,
+                suggest(&self.ui.symbol, &names),
                 names.join(", ")
             ));
-            ("", "")
+            theme::symbol("flower").unwrap()
         });
         if !["auto", "always", "never"].contains(&self.ui.truecolor.as_str()) {
             errors.push(format!("[ui] truecolor = '{}' must be auto, always or never", self.ui.truecolor));
@@ -325,10 +354,9 @@ impl Config {
         }
         let mut icons = Icons::get(icon_set);
         if icon_set != IconSet::Ascii {
-            icons.logo = if icon_set == IconSet::Nerd { theme.deco.logo_nerd } else { theme.deco.logo };
-            icons.pane_icons = theme.deco.pane_icons;
+            icons.logo = logo;
+            icons.pane_icons = pane_icons;
         }
-        (icons.pill_l, icons.pill_r) = if icon_set == IconSet::Nerd { caps } else { ("", "") };
         Ok(Resolved { theme, icons, border, keymap: Keymap { direct, prefix, bindings } })
     }
 

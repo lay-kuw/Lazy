@@ -191,6 +191,21 @@ pub fn input_field(
 }
 
 pub fn setting_row(f: &mut Frame, res: &Resolved, r: Rect, label: &str, value: &str, sel: bool, disabled: bool) {
+    setting_row_at(f, res, r, label, value, sel, disabled, 22)
+}
+
+/// A settings row whose value starts `col` cells from the left.
+#[allow(clippy::too_many_arguments)]
+pub fn setting_row_at(
+    f: &mut Frame,
+    res: &Resolved,
+    r: Rect,
+    label: &str,
+    value: &str,
+    sel: bool,
+    disabled: bool,
+    col: u16,
+) {
     let th = &res.theme;
     let base = if sel {
         Style::new(th.selected_fg, th.selected_bg)
@@ -204,7 +219,7 @@ pub fn setting_row(f: &mut Frame, res: &Resolved, r: Rect, label: &str, value: &
     f.text(r.x + 1, r.y, ptr, base.bold(), r.right());
     f.text(r.x + 3, r.y, label, base, r.right());
     let vs = if sel || disabled { base.bold() } else { Style::new(th.accent, th.menu_bg).bold() };
-    f.text(r.x + 22, r.y, value, vs, r.right());
+    f.text(r.x + col, r.y, value, vs, r.right());
 }
 
 /// Layout cards with a little preview each; scrolls to keep `sel` visible.
@@ -280,8 +295,15 @@ pub fn preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
         let c = Rect::new(main.x + left_w, main.y, main.w - left_w, main.h);
         f.draw_box(a, &b, Style::fg(th.border_active));
         f.draw_box(c, &b, Style::fg(th.border_inactive));
-        f.text(a.x + 2, a.y, " 1 zsh ", Style::new(th.tab_active_fg, th.border_active).bold(), a.right() - 1);
-        f.text(c.x + 2, c.y, " 2 vim ", Style::fg(th.muted), c.right() - 1);
+        let icon = |i: usize| ic.pane_icons.get(i).copied().unwrap_or("·");
+        f.text(
+            a.x + 2,
+            a.y,
+            &format!(" {} ", icon(0)),
+            Style::new(th.tab_active_fg, th.border_active).bold(),
+            a.right() - 1,
+        );
+        f.text(c.x + 2, c.y, &format!(" {} ", icon(1)), Style::fg(th.muted), c.right() - 1);
         f.text(a.x + 2, a.y + 1, "~ ❯ echo hi", text, a.right() - 1);
         f.text(a.x + 2, a.y + 2, "hi", text, a.right() - 1);
         f.text(c.x + 2, c.y + 1, "fn main() {", Style::fg(th.accent2), c.right() - 1);
@@ -305,28 +327,95 @@ pub fn preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     }
     if show_bar {
         let y = if bar_top { r.y } else { r.bottom() - 1 };
-        f.fill(Rect::new(r.x, y, r.w, 1), Style::new(th.status_fg, th.status_bg));
-        let mut x = r.x + 1;
-        if cfg.ui.logo {
-            x = f.text(x, y, ic.logo, Style::new(th.accent, th.status_bg).bold(), r.right()) + 2;
+        status_preview(f, res, cfg, Rect::new(r.x, y, r.w, 1));
+    }
+}
+
+/// One status bar drawn with sample values, following `cfg.status_bar`.
+pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
+    let th = &res.theme;
+    let ic = &res.icons;
+    f.fill(r, Style::new(th.status_fg, th.status_bg));
+    let plain = Style::new(th.status_fg, th.status_bg);
+    let iconic = |i: &str, t: &str| if i.is_empty() { t.to_string() } else { format!("{i} {t}") };
+    let sample = |m: &str| -> Vec<(String, Style)> {
+        match m {
+            "logo" if cfg.ui.logo => vec![(ic.logo.into(), Style::new(th.accent, th.status_bg).bold())],
+            "session" => vec![(iconic(ic.session, "alice"), Style::new(th.accent2, th.status_bg).bold())],
+            "tabs" if cfg.general.tabs => vec![
+                (" 1 zsh ".into(), Style::new(th.tab_active_fg, th.tab_active_bg).bold()),
+                (" 2 vim ".into(), Style::new(th.tab_inactive_fg, th.tab_inactive_bg)),
+            ],
+            "hints" => {
+                let h = if cfg.keys.style == "direct" {
+                    "Alt+? help".to_string()
+                } else {
+                    format!("{} menu", cfg.keys.prefix)
+                };
+                vec![(h, Style::new(th.muted, th.status_bg))]
+            }
+            "cwd" => vec![(iconic(ic.folder, "~/src/app"), plain)],
+            "git" => vec![(
+                if ic.git.is_empty() { "git:main".into() } else { iconic(ic.git, "main") },
+                Style::new(th.accent2, th.status_bg),
+            )],
+            "process" => vec![("vim".into(), plain)],
+            "pane" => vec![(iconic(ic.pane, "1/2"), plain)],
+            "user" => vec![(iconic(ic.user, "kuw"), plain)],
+            "host" => vec![(iconic(ic.host, "dev"), plain)],
+            "ssh" => vec![(
+                if ic.ssh == "ssh" { "ssh".into() } else { iconic(ic.ssh, "ssh") },
+                Style::new(th.accent3, th.status_bg),
+            )],
+            "clients" => vec![(
+                if ic.people.is_empty() { "2 attached".into() } else { iconic(ic.people, "2") },
+                Style::new(th.accent3, th.status_bg),
+            )],
+            "load" => vec![(if ic.load.is_empty() { "load 0.42".into() } else { iconic(ic.load, "0.42") }, plain)],
+            "mem" => vec![(if ic.mem.is_empty() { "mem 38%".into() } else { iconic(ic.mem, "38%") }, plain)],
+            "battery" => vec![(if ic.load.is_empty() { "bat 80%".into() } else { "\u{f240} 80%".into() }, plain)],
+            "date" => vec![("11/30".into(), plain)],
+            "time" => vec![(iconic(ic.clock, "12:34"), plain)],
+            "text" => vec![(
+                if cfg.status_bar.text.is_empty() { "hello ✿".into() } else { cfg.status_bar.text.clone() },
+                plain,
+            )],
+            other => match other.strip_prefix("text:") {
+                Some(t) => vec![(t.to_string(), plain)],
+                None => vec![],
+            },
         }
-        x = f.text(x, y, "mochi", Style::new(th.accent2, th.status_bg).bold(), r.right()) + 2;
-        if !ic.pill_l.is_empty() {
-            x = f.text(x, y, ic.pill_l, Style::new(th.tab_active_bg, th.status_bg), r.right());
-            x = f.text(x, y, "1 zsh", Style::new(th.tab_active_fg, th.tab_active_bg).bold(), r.right());
-            x = f.text(x, y, ic.pill_r, Style::new(th.tab_active_bg, th.status_bg), r.right());
-        } else {
-            x = f.text(x, y, " 1 zsh ", Style::new(th.tab_active_fg, th.tab_active_bg).bold(), r.right());
+    };
+    let side = |list: &[String]| -> Vec<(String, Style)> {
+        let mut out = Vec::new();
+        for m in list.iter().map(|m| sample(m)).filter(|v| !v.is_empty()) {
+            if !out.is_empty() {
+                out.push(("  ".to_string(), plain));
+            }
+            out.extend(m);
         }
-        f.text(x, y, " 2 vim ", Style::new(th.tab_inactive_fg, th.tab_inactive_bg), r.right());
-        let hint =
-            if cfg.keys.style == "direct" { "Alt+? help".to_string() } else { format!("{} menu", cfg.keys.prefix) };
-        let right = format!(
-            "{hint}  {}",
-            if ic.clock.is_empty() { "12:34".to_string() } else { format!("{} 12:34", ic.clock) }
-        );
-        let w = str_width(&right);
-        f.text(r.right().saturating_sub(w + 1), y, &right, Style::new(th.muted, th.status_bg), r.right());
+        out
+    };
+    let width = |v: &[(String, Style)]| v.iter().map(|(t, _)| str_width(t)).sum::<u16>();
+    let sb = &cfg.status_bar;
+    let (left, center, right) = (side(&sb.left), side(&sb.center), side(&sb.right));
+    let mut x = r.x + 1;
+    for (t, st) in &left {
+        x = f.text(x, r.y, t, *st, r.right());
+    }
+    let rw = width(&right);
+    let rx = r.right().saturating_sub(rw + 1).max(x + 1);
+    let cw = width(&center);
+    let cx = r.x + r.w.saturating_sub(cw) / 2;
+    if cw > 0 && cx > x && cx + cw < rx {
+        let mut x = cx;
+        for (t, st) in &center {
+            x = f.text(x, r.y, t, *st, rx);
+        }
+    }
+    let mut x = rx;
+    for (t, st) in &right {
+        x = f.text(x, r.y, t, *st, r.right());
     }
 }
 

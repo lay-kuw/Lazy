@@ -18,10 +18,11 @@ copy_on_select = true
 # Names offered for new sessions, first free one wins.
 # Empty: alice, bella, chloe, daisy, emma, ... (a to z)
 session_names = []
+# Tabs on or off. Off: just panes — no tab bar and no tab keys.
+tabs = true
 
 [theme]
 # sakura | lavender | mint | tokyo-night | tokyo-neon | cyber-city | mono
-# Each theme has its own colors, logo, pane icons and tab shape.
 name = "sakura"
 
 # Override any color of the theme: "#rrggbb", "default", a name like "magenta", or 0-255.
@@ -57,9 +58,9 @@ logo = true
 truecolor = "auto"
 # After pressing the prefix, show a little popup with every key you can press.
 hints_popup = true
-# Shape of the active tab: theme (each theme's own), round, slant, trapezoid,
-# arrow, flame, pixel or flat. Shapes need icons = "nerd"; otherwise tabs are flat.
-tab_style = "theme"
+# Symbol for the logo and the pane icons:
+# flower ✿ | heart ♥ | star ★ | sparkle ✦ | music ♪ | moon ☾ | diamond ◆ | shape ●
+symbol = "flower"
 
 [status_bar]
 show = true

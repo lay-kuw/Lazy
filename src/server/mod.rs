@@ -137,6 +137,17 @@ enum Drag {
     Divider(crate::layout::Divider),
 }
 
+/// Things the status bar shows that cost a little to look up; refreshed
+/// once a second and when focus moves.
+#[derive(Default, Clone, PartialEq)]
+pub struct Stats {
+    pub load: Option<f64>,
+    pub mem: Option<u8>,
+    pub battery: Option<(u8, bool)>,
+    pub cwd: Option<PathBuf>,
+    pub git: Option<String>,
+}
+
 pub struct Server {
     name: String,
     cfg: Config,
@@ -173,6 +184,7 @@ pub struct Server {
     dirty: bool,
     quit: bool,
     last_minute: u64,
+    pub stats: Stats,
 }
 
 static NEXT_CLIENT: AtomicU32 = AtomicU32::new(1);
@@ -246,6 +258,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         dirty: true,
         quit: false,
         last_minute: 0,
+        stats: Stats::default(),
         cfg,
     };
 
@@ -552,9 +565,36 @@ impl Server {
             }
         }
         self.zombies.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+        changed |= self.refresh_stats();
         if changed {
             self.dirty = true;
         }
+    }
+
+    /// Update [`Stats`] for the modules that are switched on. Returns true
+    /// when something changed.
+    pub fn refresh_stats(&mut self) -> bool {
+        let sb = &self.cfg.status_bar;
+        let on = |m: &str| sb.show && sb.left.iter().chain(&sb.center).chain(&sb.right).any(|x| x == m);
+        let mut st = Stats::default();
+        if on("load") {
+            st.load = sys::load_average();
+        }
+        if on("mem") {
+            st.mem = sys::memory_used_percent();
+        }
+        if on("battery") {
+            st.battery = sys::battery();
+        }
+        if on("cwd") || on("git") {
+            st.cwd = self.tabs.get(self.active_tab).and_then(|t| self.panes.get(&t.active)).and_then(|p| p.cwd());
+            if on("git") {
+                st.git = st.cwd.as_deref().and_then(sys::git_branch);
+            }
+        }
+        let changed = st != self.stats;
+        self.stats = st;
+        changed
     }
 
     fn shutdown(&mut self) {
@@ -865,6 +905,7 @@ impl Server {
         }
         self.active_tab = i;
         self.tabs[i].activity = false;
+        self.refresh_stats();
         if matches!(self.mode, Mode::Scroll) {
             self.exit_scroll();
         }
@@ -876,6 +917,7 @@ impl Server {
             self.exit_scroll();
         }
         self.tab_mut().focus(id);
+        self.refresh_stats();
         self.dirty = true;
     }
 
@@ -927,6 +969,10 @@ impl Server {
     pub fn act(&mut self, client: ClientId, a: Action) {
         use Action::*;
         self.mode = Mode::Normal;
+        if !self.cfg.general.tabs && matches!(a, NewTab | RenameTab) {
+            self.toast("tabs are off — turn them on in lazy config");
+            return;
+        }
         match a {
             NewPane => self.split(None),
             SplitRight => self.split(Some(Axis::LeftRight)),

@@ -260,3 +260,80 @@ pub fn term_size() -> (u16, u16) {
         _ => (80, 24),
     }
 }
+
+/// 1-minute load average.
+pub fn load_average() -> Option<f64> {
+    let mut v = [0f64; 3];
+    let n = unsafe { libc::getloadavg(v.as_mut_ptr(), 3) };
+    (n >= 1).then_some(v[0])
+}
+
+/// Memory in use, in percent (Linux only).
+pub fn memory_used_percent() -> Option<u8> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let field = |name: &str| -> Option<f64> {
+        text.lines().find(|l| l.starts_with(name))?.split_whitespace().nth(1)?.parse().ok()
+    };
+    let total = field("MemTotal:")?;
+    let avail = field("MemAvailable:")?;
+    (total > 0.0).then(|| (((total - avail) / total) * 100.0).round().clamp(0.0, 100.0) as u8)
+}
+
+/// Battery level in percent and whether it is charging (Linux only).
+pub fn battery() -> Option<(u8, bool)> {
+    let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    for e in dir.flatten() {
+        let p = e.path();
+        let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+        if kind.trim() != "Battery" {
+            continue;
+        }
+        let cap: u8 = std::fs::read_to_string(p.join("capacity")).ok()?.trim().parse().ok()?;
+        let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
+        return Some((cap.min(100), status.trim() == "Charging"));
+    }
+    None
+}
+
+/// Current git branch (or short commit) of the repository containing `dir`.
+pub fn git_branch(dir: &std::path::Path) -> Option<String> {
+    let mut cur = Some(dir);
+    while let Some(d) = cur {
+        let git = d.join(".git");
+        let git_dir = if git.is_dir() {
+            Some(git)
+        } else if git.is_file() {
+            // Worktrees and submodules: "gitdir: <path>"
+            let t = std::fs::read_to_string(&git).ok()?;
+            let p = std::path::PathBuf::from(t.trim().strip_prefix("gitdir:")?.trim());
+            Some(if p.is_absolute() { p } else { d.join(p) })
+        } else {
+            None
+        };
+        if let Some(g) = git_dir {
+            let head = std::fs::read_to_string(g.join("HEAD")).ok()?;
+            let head = head.trim();
+            return Some(match head.strip_prefix("ref: refs/heads/") {
+                Some(b) => b.to_string(),
+                None => head.chars().take(7).collect(),
+            });
+        }
+        cur = d.parent();
+    }
+    None
+}
+
+/// `/home/me/src/app` → `~/src/app`.
+pub fn tilde(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    if let Some(h) = home_dir() {
+        let h = h.to_string_lossy().into_owned();
+        if s == h {
+            return "~".into();
+        }
+        if let Some(rest) = s.strip_prefix(&format!("{h}/")) {
+            return format!("~/{rest}");
+        }
+    }
+    s
+}
