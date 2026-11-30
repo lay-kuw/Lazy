@@ -261,12 +261,7 @@ impl Action {
 pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("|", "split-right"),
     ("-", "split-down"),
-    ("Enter", "new-pane"),
     ("x", "close-pane"),
-    ("Left", "focus-left"),
-    ("Right", "focus-right"),
-    ("Up", "focus-up"),
-    ("Down", "focus-down"),
     ("h", "focus-left"),
     ("l", "focus-right"),
     ("k", "focus-up"),

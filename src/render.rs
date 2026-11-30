@@ -479,7 +479,10 @@ impl Writer {
                 }
                 let cw = if wide { 2 } else { 1 };
                 x += cw;
-                pos = Some((x, y));
+                // Terminals don't always agree with us on the width of symbols
+                // (☰, ⚙, emoji, ...). After anything non-ASCII, position the
+                // next cell explicitly so a disagreement can't shift the line.
+                pos = if cell.ch.is_ascii() && cell.extra.is_none() { Some((x, y)) } else { None };
             }
         }
         out.extend_from_slice(b"\x1b[0m");

@@ -27,6 +27,12 @@ shows you which keys you can press, so you don't need a cheat sheet.
   you log in over SSH.
 - **A pastel look by default.** Five built-in themes, Nerd Font, Unicode or
   ASCII icons, and five border styles.
+
+> **Nerd Font icons** are drawn by the terminal on the machine you type on, so
+> the font only needs to be installed there (for example on your Mac), not on
+> the server. If you don't want to switch your main font, install *Symbols Nerd
+> Font* and add it as a fallback or non-ASCII font in your terminal. Ghostty and
+> WezTerm already include the symbols. Then set `ui.icons = "nerd"`.
 - **One small static binary** (about 1.6 MB on Linux). It needs no runtime, no
   tmux and no Rust toolchain.
 
@@ -80,8 +86,7 @@ lazy --help
 │       Minimal · Lightweight · Intuitive · Kawaii       │
 │                                                        │
 │     ✚  Create new session                          n   │
-│   ▸ ⇢  Attach to existing session  (2)             a   │
-│     ☰  Manage sessions                             m   │
+│   ▸ ⇢  Attach / manage sessions  (2)               a   │
 │     ⚙  Settings                                    s   │
 │     ⏻  Exit                                        q   │
 │                                                        │
@@ -97,15 +102,16 @@ Destructive actions, such as ending a session, ask for confirmation first.
 
 ### Inside a session
 
-Press the **prefix** (`Ctrl+a`), then one of these keys:
+Press the **prefix** (`Ctrl+a`) and a popup lists what you can do. Either
+pick an entry with the arrow keys and press `Enter`, or press its key:
 
 | Key | Action | Key | Action |
 |---|---|---|---|
 | `\|` | split → | `t` | new tab |
 | `-` | split ↓ | `n` / `p` | next / previous tab |
-| `Enter` | new pane (picks the direction) | `1`–`9` | go to tab |
-| `x` | close pane | `,` | rename tab |
-| `←↓↑→` / `hjkl` | move focus | `w` | close tab |
+| `x` | close pane | `1`–`9` | go to tab |
+| `hjkl` | move focus | `,` | rename tab |
+| `o` | next pane | `w` | close tab |
 | `z` | zoom / restore | `[` | scroll & copy mode |
 | `r` | resize mode | `s` | switch session |
 | `d` | detach | `$` | rename session |
@@ -117,6 +123,21 @@ With `keys.style = "direct"`, these work without a prefix: `Alt+n` (new pane),
 `Alt+|` / `Alt+-` (split), `Alt+←↓↑→` (focus), `Alt+Shift+←↓↑→` (resize),
 `Alt+z`, `Alt+t`, `Alt+,` / `Alt+.` (tabs), `Alt+1..9`, `Alt+u` (scroll),
 `Alt+s`, `Alt+d`, and `Alt+?`.
+
+> **macOS and the Option key.** Mac keyboards have no Alt key, so terminals
+> send Option as Alt only after you turn that on:
+>
+> | Terminal | Setting |
+> |---|---|
+> | Terminal.app | Settings → Profiles → Keyboard → *Use Option as Meta key* |
+> | iTerm2 | Settings → Profiles → Keys → *Left/Right Option key: Esc+* |
+> | Ghostty | `macos-option-as-alt = true` |
+> | kitty | `macos_option_as_alt yes` |
+> | WezTerm | `send_composed_key_when_left_alt_is_pressed = false` |
+> | Alacritty | `[window] option_as_alt = "Both"` |
+>
+> If you'd rather not change the terminal, keep `keys.style = "prefix"`, or
+> bind the actions to other keys under `[keys.direct_bindings]`.
 
 **Mouse:** click to focus a pane or tab, drag a border to resize, drag to
 select and copy (through OSC 52), double-click to select a word, and scroll the

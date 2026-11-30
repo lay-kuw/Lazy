@@ -109,16 +109,53 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
                     return;
                 }
             } else if combo == km.prefix {
-                srv.mode = Mode::Prefix;
+                srv.mode = Mode::Prefix { sel: 0 };
                 srv.mode_client = Some(client);
                 return;
             }
             srv.dirty = false;
             send_key_to_pane(srv, &k);
         }
-        Mode::Prefix => {
+        Mode::Prefix { sel } => {
             if k.code == KeyCode::Esc {
                 return;
+            }
+            // With the popup open, arrows pick an entry and Enter runs it.
+            if srv.cfg.ui.hints_popup && k.modifiers.is_empty() {
+                let entries = srv.prefix_entries();
+                let n = entries.len();
+                let (_, rows, _) = srv.prefix_grid(n);
+                let rows = rows.max(1) as usize;
+                let runnable = |i: usize| entries.get(i).is_some_and(|e| e.2.is_some());
+                let step = |from: usize, delta: isize| -> usize {
+                    let mut i = from;
+                    for _ in 0..n {
+                        i = (i as isize + delta).rem_euclid(n as isize) as usize;
+                        if runnable(i) {
+                            return i;
+                        }
+                    }
+                    from
+                };
+                let moved = match k.code {
+                    KeyCode::Up => Some(step(sel, -1)),
+                    KeyCode::Down => Some(step(sel, 1)),
+                    KeyCode::Left => Some(if sel >= rows && runnable(sel - rows) { sel - rows } else { step(sel, -1) }),
+                    KeyCode::Right => {
+                        Some(if sel + rows < n && runnable(sel + rows) { sel + rows } else { step(sel, 1) })
+                    }
+                    _ => None,
+                };
+                if let Some(sel) = moved {
+                    srv.mode = Mode::Prefix { sel };
+                    return;
+                }
+                if k.code == KeyCode::Enter {
+                    if let Some(a) = entries.get(sel).and_then(|e| e.2) {
+                        srv.act(client, a);
+                    }
+                    return;
+                }
             }
             match srv.res.keymap.lookup(&combo) {
                 Some(a) => srv.act(client, a),

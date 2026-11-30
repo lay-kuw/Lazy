@@ -108,13 +108,18 @@ pub struct Picker {
 #[derive(Clone, Debug)]
 pub enum Mode {
     Normal,
-    Prefix,
+    /// Waiting for the key after the prefix; `sel` is the highlighted popup entry.
+    Prefix {
+        sel: usize,
+    },
     Resize,
     Scroll,
     Prompt(Prompt),
     Confirm(Confirm),
     Picker(Picker),
-    Help { scroll: u16 },
+    Help {
+        scroll: u16,
+    },
 }
 
 /// Mouse drag in progress.

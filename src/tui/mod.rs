@@ -26,7 +26,6 @@ pub enum MenuResult {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
     Main,
-    Attach,
     Manage,
     New,
     Settings,
@@ -81,7 +80,7 @@ struct App {
     layouts: Vec<String>,
 }
 
-const MAIN_ITEMS: usize = 5;
+const MAIN_ITEMS: usize = 4;
 
 fn home_short(p: &std::path::Path) -> String {
     let s = p.to_string_lossy().into_owned();
@@ -239,8 +238,7 @@ impl App {
         f.fill(f.area(), Style::new(th.menu_fg, th.menu_bg));
         let hints: Vec<(&str, &str)> = match self.screen {
             Screen::Main => self.draw_main(f, &res),
-            Screen::Attach => self.draw_list(f, &res, "Attach to a session", false),
-            Screen::Manage => self.draw_list(f, &res, "Manage sessions", true),
+            Screen::Manage => self.draw_list(f, &res, "Sessions", true),
             Screen::New => self.draw_new(f, &res),
             Screen::Settings => self.draw_settings(f, &res),
             Screen::Ssh => self.draw_ssh(f, &res),
@@ -292,15 +290,14 @@ impl App {
 
         let n = self.sessions.len();
         let attach_label = if n == 0 {
-            "Attach to existing session  (none yet)".to_string()
+            "Attach / manage sessions  (none yet)".to_string()
         } else {
-            format!("Attach to existing session  ({n})")
+            format!("Attach / manage sessions  ({n})")
         };
         let exit_label = if self.autostart { "Continue without lazy" } else { "Exit" };
         let items: [(&str, String, &str); MAIN_ITEMS] = [
             (ic.new, "Create new session".into(), "n"),
             (ic.attach, attach_label, "a"),
-            (ic.manage, "Manage sessions".into(), "m"),
             (ic.settings, "Settings".into(), "s"),
             (ic.exit, exit_label.into(), "q"),
         ];
@@ -337,7 +334,7 @@ impl App {
                 inner.right(),
             );
         }
-        vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "attach"), ("s", "settings"), ("q", "quit")]
+        vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "sessions"), ("s", "settings"), ("q", "quit")]
     }
 
     fn draw_list(&self, f: &mut Frame, res: &Resolved, title: &str, manage: bool) -> Vec<(&'static str, &'static str)> {
@@ -430,7 +427,7 @@ impl App {
     fn draw_settings(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
         let th = &res.theme;
         let rows = self.settings.len() as u16 + 3;
-        let card = self.card(f, 74, rows + 12);
+        let card = self.card(f, 74, rows + 13);
         f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
         let title = if self.settings_dirty { " Settings  • unsaved " } else { " Settings " };
         f.text(card.x + 2, card.y, title, Style::new(th.accent, th.menu_bg).bold(), card.right());
@@ -473,7 +470,23 @@ impl App {
             self.settings_sel == total - 1,
             false,
         );
-        y += 2;
+        y += 1;
+        // Tips for the choices that depend on the terminal you type in.
+        let tip = if direct && cfg!(target_os = "macos") || direct && std::env::var_os("SSH_TTY").is_some() {
+            "Mac: turn on \"Option as Meta/Alt\" in your terminal for Alt keys"
+        } else if self.setting("Icons") == "nerd" {
+            "Nerd icons need a Nerd Font in the terminal you type in (not on the server)"
+        } else {
+            ""
+        };
+        f.text(
+            inner.x + 3,
+            y,
+            &truncate(tip, inner.w.saturating_sub(3)),
+            Style::new(th.muted, th.menu_bg),
+            inner.right(),
+        );
+        y += 1;
         f.text(inner.x, y, "Preview", Style::new(th.accent2, th.menu_bg).bold(), inner.right());
         widgets::preview(f, res, &self.edited_config(), Rect::new(inner.x, y + 1, inner.w, 8));
 
@@ -581,7 +594,7 @@ impl App {
         }
         match self.screen {
             Screen::Main => self.key_main(k),
-            Screen::Attach | Screen::Manage => self.key_list(k),
+            Screen::Manage => self.key_list(k),
             Screen::New => self.key_new(k),
             Screen::Settings => self.key_settings(k),
             Screen::Ssh => self.key_ssh(k),
@@ -630,19 +643,12 @@ impl App {
                     app.refresh();
                     if app.sessions.is_empty() {
                         app.flash("no sessions yet — create one first ✿", false);
-                    } else if app.sessions.len() == 1 {
-                        return Some(MenuResult::Attach(app.sessions[0].name.clone()));
                     } else {
                         app.list_sel = 0;
-                        app.screen = Screen::Attach;
+                        app.screen = Screen::Manage;
                     }
                 }
                 2 => {
-                    app.refresh();
-                    app.list_sel = 0;
-                    app.screen = Screen::Manage;
-                }
-                3 => {
                     app.load_settings();
                     app.settings_sel = 0;
                     app.screen = Screen::Settings;
@@ -656,9 +662,8 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.main_sel = (self.main_sel + 1) % MAIN_ITEMS,
             KeyCode::Enter | KeyCode::Right => return choose(self, self.main_sel),
             KeyCode::Char('n') => return choose(self, 0),
-            KeyCode::Char('a') => return choose(self, 1),
-            KeyCode::Char('m') => return choose(self, 2),
-            KeyCode::Char('s') => return choose(self, 3),
+            KeyCode::Char('a') | KeyCode::Char('m') => return choose(self, 1),
+            KeyCode::Char('s') => return choose(self, 2),
             KeyCode::Char('q') | KeyCode::Esc => return Some(MenuResult::Exit),
             _ => {}
         }
@@ -847,7 +852,15 @@ fn run(app: &mut App) -> Result<MenuResult, String> {
     let writer = Writer { truecolor: app.cfg.truecolor() };
     let mut prev: Option<Frame> = None;
     let mut out = io::stdout();
+    let mut last_view = (app.screen, false);
     let result = loop {
+        // Repaint everything when the view changes, so nothing from the
+        // previous screen can linger.
+        let view = (app.screen, !matches!(app.overlay, Overlay::None));
+        if view != last_view {
+            prev = None;
+            last_view = view;
+        }
         let (w, h) = crate::sys::term_size();
         let mut f = Frame::new(w, h);
         app.draw(&mut f);
@@ -861,7 +874,7 @@ fn run(app: &mut App) -> Result<MenuResult, String> {
         match event::poll(Duration::from_secs(3)) {
             Ok(true) => {}
             Ok(false) => {
-                if matches!(app.screen, Screen::Main | Screen::Attach | Screen::Manage) {
+                if matches!(app.screen, Screen::Main | Screen::Manage) {
                     app.refresh();
                 }
                 continue;

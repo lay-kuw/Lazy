@@ -211,7 +211,7 @@ impl Server {
 
         f.cursor = cursor;
         match self.mode.clone() {
-            Mode::Prefix if self.cfg.ui.hints_popup => self.draw_prefix_popup(&mut f),
+            Mode::Prefix { sel } if self.cfg.ui.hints_popup => self.draw_prefix_popup(&mut f, sel),
             Mode::Help { scroll } => self.draw_help(&mut f, scroll),
             Mode::Prompt(p) => self.draw_prompt(&mut f, &p),
             Mode::Confirm(c) => self.draw_confirm(&mut f, &c.message),
@@ -274,7 +274,7 @@ impl Server {
             }
             "mode" => {
                 let label = match self.mode {
-                    Mode::Prefix => "prefix",
+                    Mode::Prefix { .. } => "prefix",
                     Mode::Resize => "resize",
                     Mode::Scroll => "scroll",
                     _ => return vec![],
@@ -287,7 +287,7 @@ impl Server {
                 }
                 let km = &self.res.keymap;
                 let text = match self.mode {
-                    Mode::Prefix => "esc cancel · ? all keys".to_string(),
+                    Mode::Prefix { .. } => "↑↓ choose · ⏎ run · esc cancel".to_string(),
                     Mode::Resize => "←↓↑→ resize · = equalize · esc done".to_string(),
                     Mode::Scroll => "↑↓ move · v select · y copy · q quit".to_string(),
                     Mode::Normal => {
@@ -420,57 +420,77 @@ impl Server {
         }
     }
 
-    fn prefix_entries(&self) -> Vec<(String, String)> {
+    /// Entries of the prefix popup: (keys, description, action run by Enter).
+    pub(super) fn prefix_entries(&self) -> Vec<(String, String, Option<Action>)> {
         let km = &self.res.keymap;
         let mut v = Vec::new();
         let key = |a: Action| km.key_for(a).map(|k| k.to_string());
-        let mut push = |k: Option<String>, d: &str| {
+        let mut push = |k: Option<String>, d: &str, a: Option<Action>| {
             if let Some(k) = k {
-                v.push((k, d.to_string()));
+                v.push((k, d.to_string(), a));
             }
         };
-        push(key(Action::SplitRight), "split →");
-        push(key(Action::SplitDown), "split ↓");
-        push(key(Action::ClosePane), "close pane");
-        let arrows = [Action::FocusLeft, Action::FocusDown, Action::FocusUp, Action::FocusRight];
-        if arrows.iter().all(|a| key(*a).is_some()) {
-            let ks: Vec<String> = arrows.iter().map(|a| key(*a).unwrap()).collect();
-            let joined = if ks.join("") == "←↓↑→" { "←↓↑→".to_string() } else { ks.join("") };
-            push(Some(joined), "move focus");
+        let one = |a: Action| (key(a), Some(a));
+        let (k, a) = one(Action::SplitRight);
+        push(k, "split →", a);
+        let (k, a) = one(Action::SplitDown);
+        push(k, "split ↓", a);
+        let (k, a) = one(Action::ClosePane);
+        push(k, "close pane", a);
+        let dirs = [Action::FocusLeft, Action::FocusDown, Action::FocusUp, Action::FocusRight];
+        if dirs.iter().all(|a| key(*a).is_some()) {
+            let ks: String = dirs.iter().map(|a| key(*a).unwrap()).collect();
+            push(Some(ks), "move focus", Some(Action::FocusNext));
         }
-        push(key(Action::Zoom), "zoom");
-        push(key(Action::ResizeMode), "resize");
-        push(key(Action::NewTab), "new tab");
+        let (k, a) = one(Action::Zoom);
+        push(k, "zoom", a);
+        let (k, a) = one(Action::ResizeMode);
+        push(k, "resize", a);
+        let (k, a) = one(Action::NewTab);
+        push(k, "new tab", a);
         match (key(Action::NextTab), key(Action::PrevTab)) {
-            (Some(n), Some(p)) => push(Some(format!("{n}/{p}")), "next/prev tab"),
-            (n, _) => push(n, "next tab"),
+            (Some(n), Some(p)) => push(Some(format!("{n}/{p}")), "next/prev tab", Some(Action::NextTab)),
+            (n, _) => push(n, "next tab", Some(Action::NextTab)),
         }
         if key(Action::GoToTab(1)).is_some() {
-            push(Some("1-9".into()), "go to tab");
+            push(Some("1-9".into()), "go to tab", None);
         }
-        push(key(Action::RenameTab), "rename tab");
-        push(key(Action::ScrollMode), "scroll / copy");
-        push(key(Action::Sessions), "sessions");
-        push(key(Action::Detach), "detach");
-        push(key(Action::CloseTab), "close tab");
-        push(key(Action::KillSession), "end session");
-        push(key(Action::Help), "all keys");
+        for (a, d) in [
+            (Action::RenameTab, "rename tab"),
+            (Action::ScrollMode, "scroll / copy"),
+            (Action::Sessions, "sessions"),
+            (Action::Detach, "detach"),
+            (Action::CloseTab, "close tab"),
+            (Action::KillSession, "end session"),
+            (Action::Help, "all keys"),
+        ] {
+            push(key(a), d, Some(a));
+        }
         v
     }
 
-    fn draw_prefix_popup(&self, f: &mut Frame) {
+    /// Columns and rows of the prefix popup grid (entries go down, then across).
+    pub(super) fn prefix_grid(&self, n: usize) -> (u16, u16, u16) {
+        let entries = self.prefix_entries();
+        let kw = entries.iter().map(|(k, _, _)| str_width(k)).max().unwrap_or(1);
+        let dw = entries.iter().map(|(_, d, _)| str_width(d)).max().unwrap_or(1);
+        let colw = kw + 1 + dw + 3;
+        let area = self.main_area();
+        let max_cols = ((area.w.saturating_sub(6)) / colw).clamp(1, 3);
+        let ncols = max_cols.min(n.max(1) as u16);
+        let nrows = (n as u16).div_ceil(ncols);
+        (ncols, nrows, colw)
+    }
+
+    fn draw_prefix_popup(&self, f: &mut Frame, sel: usize) {
         let th = &self.res.theme;
         let entries = self.prefix_entries();
         if entries.is_empty() {
             return;
         }
-        let kw = entries.iter().map(|(k, _)| str_width(k)).max().unwrap_or(1);
-        let dw = entries.iter().map(|(_, d)| str_width(d)).max().unwrap_or(1);
-        let colw = kw + 1 + dw + 3;
+        let kw = entries.iter().map(|(k, _, _)| str_width(k)).max().unwrap_or(1);
+        let (ncols, nrows, colw) = self.prefix_grid(entries.len());
         let area = self.main_area();
-        let max_cols = ((area.w.saturating_sub(6)) / colw).clamp(1, 3);
-        let ncols = max_cols.min(entries.len() as u16);
-        let nrows = (entries.len() as u16).div_ceil(ncols);
         let w = ncols * colw + 3;
         let h = nrows + 3;
         if w > area.w || h > area.h {
@@ -479,15 +499,24 @@ impl Server {
         let r = Rect::new(area.right() - w - 1, area.bottom() - h, w, h);
         let title = format!("{} {}", self.res.icons.logo, self.res.keymap.prefix);
         let inner = self.popup(f, r, &title);
-        for (i, (k, d)) in entries.iter().enumerate() {
+        for (i, (k, d, _)) in entries.iter().enumerate() {
             let col = i as u16 / nrows;
             let row = i as u16 % nrows;
             let x = inner.x + col * colw;
             let y = inner.y + row;
-            f.text(x, y, k, Style::new(th.accent, th.menu_bg).bold(), inner.right());
-            f.text(x + kw + 1, y, d, Style::new(th.menu_fg, th.menu_bg), inner.right());
+            let selected = i == sel;
+            if selected {
+                f.fill(Rect::new(x.saturating_sub(1), y, colw - 1, 1), Style::new(th.selected_fg, th.selected_bg));
+            }
+            let (ks, ds) = if selected {
+                (Style::new(th.selected_fg, th.selected_bg).bold(), Style::new(th.selected_fg, th.selected_bg).bold())
+            } else {
+                (Style::new(th.accent, th.menu_bg).bold(), Style::new(th.menu_fg, th.menu_bg))
+            };
+            f.text(x, y, k, ks, inner.right());
+            f.text(x + kw + 1, y, d, ds, inner.right());
         }
-        self.footer(f, r, "esc cancel");
+        self.footer(f, r, "↑↓←→ choose · ⏎ run · esc cancel");
     }
 
     fn draw_help(&mut self, f: &mut Frame, scroll: u16) {

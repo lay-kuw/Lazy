@@ -212,8 +212,12 @@ pub fn layout_picker(
     let gap: u16 = 2;
     let per = ((r.w + gap) / (card_w + gap)).max(1) as usize;
     let start = if sel >= per { sel + 1 - per } else { 0 };
+    // Center the visible cards in the row.
+    let shown = per.min(names.len()) as u16;
+    let total = shown * card_w + shown.saturating_sub(1) * gap;
+    let x0 = r.x + r.w.saturating_sub(total) / 2;
     for (slot, i) in (start..names.len()).take(per).enumerate() {
-        let x = r.x + slot as u16 * (card_w + gap);
+        let x = x0 + slot as u16 * (card_w + gap);
         let is_sel = i == sel;
         let color = if is_sel { if focused { th.accent } else { th.accent2 } } else { th.border_inactive };
         if let Some(l) = cfg.find_layout(&names[i]) {
@@ -225,15 +229,15 @@ pub fn layout_picker(
         f.text(lx, r.y + 6, &label, ls, x + card_w);
         if is_sel {
             let d = crate::layout::describe_builtin(&names[i]);
-            let dx = r.x;
-            f.text(dx, r.y + 7, &format!("{} {d}", res.icons.pointer), Style::new(th.muted, th.menu_bg), r.right());
+            let dx = r.x + r.w.saturating_sub(str_width(d)) / 2;
+            f.text(dx, r.y + 7, d, Style::new(th.muted, th.menu_bg), r.right());
         }
     }
     if start > 0 {
-        f.text(r.x.saturating_sub(2), r.y + 2, "‹", Style::new(th.accent, th.menu_bg), r.right());
+        f.text(x0.saturating_sub(2), r.y + 2, "‹", Style::new(th.accent, th.menu_bg), r.right());
     }
     if start + per < names.len() {
-        f.text(r.right().saturating_sub(1), r.y + 2, "›", Style::new(th.accent, th.menu_bg), r.right() + 1);
+        f.text(x0 + total + 1, r.y + 2, "›", Style::new(th.accent, th.menu_bg), r.right() + 1);
     }
 }
 
