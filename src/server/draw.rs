@@ -191,14 +191,13 @@ impl Server {
                 };
                 f.draw_box(*r, &b, st);
                 if let Some(p) = self.panes.get(id) {
-                    let mut title = p.process.clone();
-                    if !p.title.is_empty() && p.title != p.process {
-                        title = format!("{} · {}", title, p.title);
-                    }
+                    let icon = self.pane_icon(n);
                     let label = if resizing && is_active {
                         " ←↓↑→ resize ".to_string()
+                    } else if p.title.is_empty() {
+                        format!(" {icon} ")
                     } else {
-                        format!(" {} {} ", n + 1, truncate(&title, r.w.saturating_sub(10)))
+                        format!(" {icon} {} ", truncate(&p.title, r.w.saturating_sub(10)))
                     };
                     let ts = if is_active {
                         Style::new(th.tab_active_fg, th.border_active).bold()
@@ -580,19 +579,26 @@ impl Server {
         self.footer(f, r, "⏎ switch · esc cancel");
     }
 
-    /// Number badges in every pane while choosing one.
+    /// The theme's icon for the n-th pane of a tab (with a number once the
+    /// icons run out).
+    pub(super) fn pane_icon(&self, n: usize) -> String {
+        let icons = self.res.icons.pane_icons;
+        if icons.is_empty() {
+            return (n + 1).to_string();
+        }
+        let icon = icons[n % icons.len()];
+        if n < icons.len() { icon.to_string() } else { format!("{icon}{}", n + 1) }
+    }
+
+    /// Icon badges in every pane while choosing one.
     fn draw_pane_badges(&self, f: &mut Frame, sel: PaneId) {
         let th = &self.res.theme;
         let tab = self.tab();
         for (n, (id, r)) in self.visible_rects(tab).iter().enumerate() {
             let inner = self.inner(tab, *r);
-            let name = self.panes.get(id).map(|p| p.process.clone()).unwrap_or_default();
             let picked = *id == sel;
-            let label = if picked {
-                format!(" {} {} {} ⏎ ", self.res.icons.pointer, n + 1, name)
-            } else {
-                format!(" {} {} ", n + 1, name)
-            };
+            let icon = self.pane_icon(n);
+            let label = if picked { format!(" {} {icon} ⏎ ", self.res.icons.pointer) } else { format!(" {icon} ") };
             let w = str_width(&label);
             if inner.w < w + 2 || inner.h < 1 {
                 continue;

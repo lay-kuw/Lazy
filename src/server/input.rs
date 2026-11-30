@@ -101,6 +101,12 @@ fn send_key_to_pane(srv: &mut Server, k: &KeyEvent) {
 }
 
 fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
+    // In lazy's own popups Backspace goes back like Esc.
+    let k = if k.code == KeyCode::Backspace && !matches!(srv.mode, Mode::Normal | Mode::Prompt(_)) {
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+    } else {
+        k
+    };
     let combo = Combo::from_event(&k);
     let mode = std::mem::replace(&mut srv.mode, Mode::Normal);
     srv.dirty = true;

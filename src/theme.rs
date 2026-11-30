@@ -25,106 +25,219 @@ pub struct Theme {
     pub selected_fg: Color,
     pub selected_bg: Color,
     pub warning: Color,
+    pub deco: Deco,
+}
+
+/// The little touches that make each theme its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Deco {
+    /// Logo with plain Unicode / with a Nerd Font.
+    pub logo: &'static str,
+    pub logo_nerd: &'static str,
+    /// One icon per pane, in order.
+    pub pane_icons: &'static [&'static str],
+    /// Shape of the active tab (see [`TAB_STYLES`]); needs a Nerd Font.
+    pub tab_style: &'static str,
 }
 
 const fn hex(v: u32) -> Color {
     Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-pub const THEME_NAMES: &[&str] = &["sakura", "lavender", "mint", "peach", "mono"];
+pub const THEME_NAMES: &[&str] = &["sakura", "lavender", "mint", "tokyo-night", "tokyo-neon", "cyber-city", "mono"];
+
+/// Tab shapes: (name, left cap, right cap). The caps are Nerd Font
+/// powerline glyphs; without a Nerd Font every style is a flat block.
+pub const TAB_STYLES: &[(&str, &str, &str)] = &[
+    ("round", "\u{e0b6}", "\u{e0b4}"),
+    ("slant", "\u{e0ba}", "\u{e0bc}"),
+    ("trapezoid", "\u{e0be}", "\u{e0b8}"),
+    ("arrow", "\u{e0b2}", "\u{e0b0}"),
+    ("flame", "\u{e0c2}", "\u{e0c0}"),
+    ("pixel", "\u{e0c6}", "\u{e0c4}"),
+    ("flat", "", ""),
+];
+
+pub fn tab_caps(style: &str) -> Option<(&'static str, &'static str)> {
+    TAB_STYLES.iter().find(|(n, _, _)| *n == style).map(|(_, l, r)| (*l, *r))
+}
+
+/// The colors a theme is made from; the rest is derived.
+struct Palette {
+    bg: u32,
+    fg: u32,
+    muted: u32,
+    accent: u32,
+    accent2: u32,
+    accent3: u32,
+    border: u32,
+    tab_fg: u32,
+    status_fg: u32,
+    warning: u32,
+}
+
+fn from_palette(name: &str, p: Palette, deco: Deco) -> Theme {
+    Theme {
+        name: name.into(),
+        bg: hex(p.bg),
+        fg: hex(p.fg),
+        muted: hex(p.muted),
+        accent: hex(p.accent),
+        accent2: hex(p.accent2),
+        accent3: hex(p.accent3),
+        border_active: hex(p.accent),
+        border_inactive: hex(p.border),
+        tab_active_fg: hex(p.bg),
+        tab_active_bg: hex(p.accent),
+        tab_inactive_fg: hex(p.tab_fg),
+        tab_inactive_bg: Color::Default,
+        status_fg: hex(p.status_fg),
+        status_bg: Color::Default,
+        menu_fg: hex(p.fg),
+        menu_bg: hex(p.bg),
+        selected_fg: hex(p.bg),
+        selected_bg: hex(p.accent),
+        warning: hex(p.warning),
+        deco,
+    }
+}
+
+/// "Tokyo Night", "tokyo_night" and "tokyo-night" are the same theme.
+pub fn normalize_name(s: &str) -> String {
+    s.trim().to_lowercase().replace([' ', '_'], "-")
+}
 
 impl Theme {
     pub fn builtin(name: &str) -> Option<Theme> {
-        let t = match name {
+        let name = normalize_name(name);
+        let t = match name.as_str() {
             // Pink first, lavender and mint as friends.
-            "sakura" => Theme {
-                name: "sakura".into(),
-                bg: hex(0x2a2230),
-                fg: hex(0xf4ecf7),
-                muted: hex(0x8f8499),
-                accent: hex(0xf5a9c9),
-                accent2: hex(0xc9b6f2),
-                accent3: hex(0xa8e6cf),
-                border_active: hex(0xf5a9c9),
-                border_inactive: hex(0x5c5266),
-                tab_active_fg: hex(0x2a2230),
-                tab_active_bg: hex(0xf5a9c9),
-                tab_inactive_fg: hex(0xb7abc2),
-                tab_inactive_bg: Color::Default,
-                status_fg: hex(0xd9cfe0),
-                status_bg: Color::Default,
-                menu_fg: hex(0xf4ecf7),
-                menu_bg: hex(0x2a2230),
-                selected_fg: hex(0x2a2230),
-                selected_bg: hex(0xf5a9c9),
-                warning: hex(0xffb4a2),
-            },
-            "lavender" => Theme {
-                name: "lavender".into(),
-                bg: hex(0x25223a),
-                fg: hex(0xeeeafc),
-                muted: hex(0x8a85a6),
-                accent: hex(0xc3b1f5),
-                accent2: hex(0xf5b8d6),
-                accent3: hex(0x9fe3d3),
-                border_active: hex(0xc3b1f5),
-                border_inactive: hex(0x544e70),
-                tab_active_fg: hex(0x25223a),
-                tab_active_bg: hex(0xc3b1f5),
-                tab_inactive_fg: hex(0xaba5c8),
-                tab_inactive_bg: Color::Default,
-                status_fg: hex(0xd5d0ec),
-                status_bg: Color::Default,
-                menu_fg: hex(0xeeeafc),
-                menu_bg: hex(0x25223a),
-                selected_fg: hex(0x25223a),
-                selected_bg: hex(0xc3b1f5),
-                warning: hex(0xffb4a2),
-            },
-            "mint" => Theme {
-                name: "mint".into(),
-                bg: hex(0x1f2b2a),
-                fg: hex(0xe9f7f2),
-                muted: hex(0x7f9993),
-                accent: hex(0x9ee6c9),
-                accent2: hex(0xf2b8d0),
-                accent3: hex(0xc4b5f0),
-                border_active: hex(0x9ee6c9),
-                border_inactive: hex(0x4a5f5a),
-                tab_active_fg: hex(0x1f2b2a),
-                tab_active_bg: hex(0x9ee6c9),
-                tab_inactive_fg: hex(0xa6c2bb),
-                tab_inactive_bg: Color::Default,
-                status_fg: hex(0xcfe6df),
-                status_bg: Color::Default,
-                menu_fg: hex(0xe9f7f2),
-                menu_bg: hex(0x1f2b2a),
-                selected_fg: hex(0x1f2b2a),
-                selected_bg: hex(0x9ee6c9),
-                warning: hex(0xffb4a2),
-            },
-            "peach" => Theme {
-                name: "peach".into(),
-                bg: hex(0x2e2422),
-                fg: hex(0xfbefe9),
-                muted: hex(0x9b8780),
-                accent: hex(0xffc3a8),
-                accent2: hex(0xf5a9c9),
-                accent3: hex(0xb8e2c8),
-                border_active: hex(0xffc3a8),
-                border_inactive: hex(0x63534e),
-                tab_active_fg: hex(0x2e2422),
-                tab_active_bg: hex(0xffc3a8),
-                tab_inactive_fg: hex(0xc4b0a8),
-                tab_inactive_bg: Color::Default,
-                status_fg: hex(0xe8d8d0),
-                status_bg: Color::Default,
-                menu_fg: hex(0xfbefe9),
-                menu_bg: hex(0x2e2422),
-                selected_fg: hex(0x2e2422),
-                selected_bg: hex(0xffc3a8),
-                warning: hex(0xff9e9e),
-            },
+            "sakura" => from_palette(
+                "sakura",
+                Palette {
+                    bg: 0x2a2230,
+                    fg: 0xf4ecf7,
+                    muted: 0x8f8499,
+                    accent: 0xf5a9c9,
+                    accent2: 0xc9b6f2,
+                    accent3: 0xa8e6cf,
+                    border: 0x5c5266,
+                    tab_fg: 0xb7abc2,
+                    status_fg: 0xd9cfe0,
+                    warning: 0xffb4a2,
+                },
+                Deco {
+                    logo: "♥",
+                    logo_nerd: "\u{f004}",
+                    pane_icons: &["✿", "❀", "✾", "❁", "✽", "❃"],
+                    tab_style: "round",
+                },
+            ),
+            "lavender" => from_palette(
+                "lavender",
+                Palette {
+                    bg: 0x25223a,
+                    fg: 0xeeeafc,
+                    muted: 0x8a85a6,
+                    accent: 0xc3b1f5,
+                    accent2: 0xf5b8d6,
+                    accent3: 0x9fe3d3,
+                    border: 0x544e70,
+                    tab_fg: 0xaba5c8,
+                    status_fg: 0xd5d0ec,
+                    warning: 0xffb4a2,
+                },
+                Deco {
+                    logo: "★",
+                    logo_nerd: "\u{f005}",
+                    pane_icons: &["★", "✦", "✧", "✶", "✷", "✸"],
+                    tab_style: "slant",
+                },
+            ),
+            "mint" => from_palette(
+                "mint",
+                Palette {
+                    bg: 0x1f2b2a,
+                    fg: 0xe9f7f2,
+                    muted: 0x7f9993,
+                    accent: 0x9ee6c9,
+                    accent2: 0xf2b8d0,
+                    accent3: 0xc4b5f0,
+                    border: 0x4a5f5a,
+                    tab_fg: 0xa6c2bb,
+                    status_fg: 0xcfe6df,
+                    warning: 0xffb4a2,
+                },
+                Deco {
+                    logo: "♪",
+                    logo_nerd: "\u{f001}",
+                    pane_icons: &["♪", "♫", "♩", "♬", "✧", "✦"],
+                    tab_style: "trapezoid",
+                },
+            ),
+            "tokyo-night" => from_palette(
+                "tokyo-night",
+                Palette {
+                    bg: 0x1a1b26,
+                    fg: 0xc0caf5,
+                    muted: 0x565f89,
+                    accent: 0x7aa2f7,
+                    accent2: 0xbb9af7,
+                    accent3: 0x9ece6a,
+                    border: 0x3b4261,
+                    tab_fg: 0xa9b1d6,
+                    status_fg: 0xa9b1d6,
+                    warning: 0xf7768e,
+                },
+                Deco {
+                    logo: "☾",
+                    logo_nerd: "\u{f186}",
+                    pane_icons: &["☾", "✦", "✧", "⋆", "✶", "✷"],
+                    tab_style: "arrow",
+                },
+            ),
+            "tokyo-neon" => from_palette(
+                "tokyo-neon",
+                Palette {
+                    bg: 0x0f0a1e,
+                    fg: 0xf2e9ff,
+                    muted: 0x7a6a9c,
+                    accent: 0xff2a6d,
+                    accent2: 0x05d9e8,
+                    accent3: 0x3df5a7,
+                    border: 0x3a2c5c,
+                    tab_fg: 0xb8a9d9,
+                    status_fg: 0xd9ccf5,
+                    warning: 0xffb86c,
+                },
+                Deco {
+                    logo: "✦",
+                    logo_nerd: "\u{f0e7}",
+                    pane_icons: &["◆", "◇", "❖", "✦", "✧", "◈"],
+                    tab_style: "flame",
+                },
+            ),
+            "cyber-city" => from_palette(
+                "cyber-city",
+                Palette {
+                    bg: 0x0b0f14,
+                    fg: 0xe6edf3,
+                    muted: 0x5c6f82,
+                    accent: 0xfcee0a,
+                    accent2: 0x00f0ff,
+                    accent3: 0xff2e88,
+                    border: 0x26333f,
+                    tab_fg: 0x9fb3c8,
+                    status_fg: 0xc5d4e3,
+                    warning: 0xff5c5c,
+                },
+                Deco {
+                    logo: "▲",
+                    logo_nerd: "\u{f1ad}",
+                    pane_icons: &["▲", "■", "●", "◆", "▼", "✚"],
+                    tab_style: "pixel",
+                },
+            ),
             // Only the 16 base colors: safe on any terminal.
             "mono" => Theme {
                 name: "mono".into(),
@@ -147,6 +260,12 @@ impl Theme {
                 selected_fg: Color::Idx(0),
                 selected_bg: Color::Idx(13),
                 warning: Color::Idx(9),
+                deco: Deco {
+                    logo: "◆",
+                    logo_nerd: "\u{f120}",
+                    pane_icons: &["●", "◆", "■", "▲", "◉", "◈"],
+                    tab_style: "flat",
+                },
             },
             _ => return None,
         };
@@ -281,7 +400,9 @@ pub struct Icons {
     pub clock: &'static str,
     pub ssh: &'static str,
     pub zoom: &'static str,
-    /// Rounded "pill" caps around highlighted segments.
+    /// One icon per pane, in order (taken from the theme).
+    pub pane_icons: &'static [&'static str],
+    /// Caps around the active tab (taken from the theme's tab style).
     pub pill_l: &'static str,
     pub pill_r: &'static str,
     pub pointer: &'static str,
@@ -298,6 +419,7 @@ impl Icons {
         match set {
             IconSet::Nerd => Icons {
                 logo: "\u{f011b}",
+                pane_icons: &["✿", "❀", "✾", "❁", "✽", "❃"],
                 session: "\u{f489}",
                 pane: "\u{f0db}",
                 host: "\u{f108}",
@@ -317,6 +439,7 @@ impl Icons {
             },
             IconSet::Unicode => Icons {
                 logo: "✿",
+                pane_icons: &["✿", "❀", "✾", "❁", "✽", "❃"],
                 session: "❀",
                 pane: "▦",
                 host: "⌂",
@@ -336,6 +459,7 @@ impl Icons {
             },
             IconSet::Ascii => Icons {
                 logo: "*",
+                pane_icons: &["1", "2", "3", "4", "5", "6", "7", "8", "9"],
                 session: "#",
                 pane: "+",
                 host: "@",
@@ -415,5 +539,11 @@ mod tests {
         for n in BORDER_NAMES {
             assert!(border(n).is_some(), "{n}");
         }
+        for n in THEME_NAMES {
+            let t = Theme::builtin(n).unwrap();
+            assert!(tab_caps(t.deco.tab_style).is_some(), "{n}");
+            assert!(!t.deco.pane_icons.is_empty(), "{n}");
+        }
+        assert_eq!(Theme::builtin("Tokyo Night").unwrap().name, "tokyo-night");
     }
 }

@@ -25,8 +25,10 @@ shows you which keys you can press, so you don't need a cheat sheet.
 - **Made for SSH.** Sessions live in a background server, so they survive
   detaching and dropped connections. You can opt in to showing the menu when
   you log in over SSH.
-- **A pastel look by default.** Five built-in themes, Nerd Font, Unicode or
-  ASCII icons, and five border styles.
+- **A pastel look by default.** Seven built-in themes (sakura, lavender,
+  mint, tokyo-night, tokyo-neon, cyber-city, mono). Each has its own colors,
+  logo, pane icons and tab shape. Icons can be Nerd Font, Unicode or ASCII,
+  and there are five border styles.
 
 > **Nerd Font icons** are drawn by the terminal on the machine you type on, so
 > the font only needs to be installed there (for example on your Mac), not on
@@ -185,7 +187,7 @@ lazy config check     # validate, with friendly errors
 
 ```toml
 [theme]
-name = "sakura"            # sakura | lavender | mint | peach | mono
+name = "sakura"            # sakura | lavender | mint | tokyo-night | tokyo-neon | cyber-city | mono
 [theme.colors]
 accent = "#f5a9c9"         # override any color
 
@@ -193,6 +195,7 @@ accent = "#f5a9c9"         # override any color
 icons = "unicode"          # nerd | unicode | ascii
 border = "rounded"         # rounded | single | bold | double | ascii
 pane_frames = true
+tab_style = "theme"        # theme | round | slant | trapezoid | arrow | flame | pixel | flat (shapes need nerd icons)
 
 [status_bar]
 position = "bottom"
@@ -218,7 +221,7 @@ Errors point at the problem and suggest a fix:
 ```
 lazy: there's a problem in ~/.config/lazy/config.toml ✿
 
-  [theme] name = 'sakra' is not a theme (did you mean 'sakura'?) (available: sakura, lavender, mint, peach, mono)
+  [theme] name = 'sakra' is not a theme (did you mean 'sakura'?) (available: sakura, lavender, mint, tokyo-night, tokyo-neon, cyber-city, mono)
 ```
 
 ## How it works

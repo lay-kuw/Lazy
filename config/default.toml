@@ -20,7 +20,8 @@ copy_on_select = true
 session_names = []
 
 [theme]
-# sakura | lavender | mint | peach | mono
+# sakura | lavender | mint | tokyo-night | tokyo-neon | cyber-city | mono
+# Each theme has its own colors, logo, pane icons and tab shape.
 name = "sakura"
 
 # Override any color of the theme: "#rrggbb", "default", a name like "magenta", or 0-255.
@@ -56,6 +57,9 @@ logo = true
 truecolor = "auto"
 # After pressing the prefix, show a little popup with every key you can press.
 hints_popup = true
+# Shape of the active tab: theme (each theme's own), round, slant, trapezoid,
+# arrow, flame, pixel or flat. Shapes need icons = "nerd"; otherwise tabs are flat.
+tab_style = "theme"
 
 [status_bar]
 show = true

@@ -123,9 +123,10 @@ impl Pane {
                 Ok(())
             });
         }
-        // lazy speaks UTF-8; give shells a UTF-8 locale when none is set.
-        if ["LC_ALL", "LC_CTYPE", "LANG"].iter().all(|v| std::env::var_os(v).is_none_or(|x| x.is_empty())) {
-            cmd.env("LANG", "C.UTF-8");
+        // lazy speaks UTF-8; give shells a UTF-8 locale when none is set, or
+        // when the one passed in (often forwarded by SSH) isn't installed here.
+        if !locale_usable() {
+            cmd.env("LANG", "C.UTF-8").env_remove("LC_ALL").env_remove("LC_CTYPE");
         }
         let child = cmd.spawn()?;
         let pid = child.id() as i32;
@@ -238,4 +239,29 @@ impl Drop for Pane {
             let _ = c.try_wait();
         }
     }
+}
+
+/// Whether the locale in our environment exists on this machine. A missing
+/// one (say `ja_JP.UTF-8` sent by a Mac over SSH) makes shells fall back to
+/// ASCII, which breaks line editing with any non-ASCII prompt.
+fn locale_usable() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        let name = ["LC_ALL", "LC_CTYPE", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty());
+        let Some(name) = name else { return false };
+        let norm = |s: &str| s.trim().to_lowercase().replace("utf-8", "utf8");
+        let want = norm(&name);
+        if matches!(want.as_str(), "c" | "posix" | "c.utf8") {
+            return true;
+        }
+        let Ok(out) = Command::new("locale").arg("-a").stderr(Stdio::null()).output() else { return true };
+        if !out.status.success() {
+            return true;
+        }
+        let found = String::from_utf8_lossy(&out.stdout).lines().any(|l| norm(l) == want);
+        if !found {
+            eprintln!("locale {name} is not installed here; panes use C.UTF-8");
+        }
+        found
+    })
 }

@@ -8,7 +8,11 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use std::cell::RefCell;
+
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 use crate::client::TermGuard;
 use crate::config::{Config, Resolved};
@@ -61,7 +65,23 @@ struct Setting {
     index: usize,
 }
 
+/// Something clickable on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    Main(usize),
+    Session(usize),
+    Field(usize),
+    Layout(usize),
+    Create,
+    Setting(usize),
+    Yes,
+    No,
+    Key(KeyCode),
+}
+
 struct App {
+    /// Clickable regions of the last drawn frame (overlays last).
+    hits: RefCell<Vec<(Rect, Hit)>>,
     cfg: Config,
     res: Resolved,
     autostart: bool,
@@ -114,6 +134,7 @@ impl App {
         let layout = layouts.iter().position(|l| *l == cfg.general.default_layout).unwrap_or(0);
         let cwd = std::env::current_dir().map(|p| home_short(&p)).unwrap_or_else(|_| "~".into());
         let mut app = App {
+            hits: RefCell::new(Vec::new()),
             res,
             autostart,
             settings_only,
@@ -162,8 +183,17 @@ impl App {
             prefixes.insert(0, c.keys.prefix.clone());
         }
         self.settings = vec![
-            mk("Theme", opt(theme::THEME_NAMES), &c.theme.name),
+            mk("Theme", opt(theme::THEME_NAMES), &theme::normalize_name(&c.theme.name)),
             mk("Icons", opt(&["unicode", "nerd", "ascii"]), &c.ui.icons),
+            mk(
+                "Tab style",
+                {
+                    let mut v = vec!["theme".to_string()];
+                    v.extend(theme::TAB_STYLES.iter().map(|t| t.0.to_string()));
+                    v
+                },
+                &c.ui.tab_style,
+            ),
             mk("Borders", opt(theme::BORDER_NAMES), &c.ui.border),
             mk("Pane frames", opt(&["on", "off"]), if c.ui.pane_frames { "on" } else { "off" }),
             mk("Single pane frame", opt(&["off", "on"]), if c.ui.single_pane_frame { "on" } else { "off" }),
@@ -186,6 +216,7 @@ impl App {
         c.theme.name = self.setting("Theme").into();
         c.ui.icons = self.setting("Icons").into();
         c.ui.border = self.setting("Borders").into();
+        c.ui.tab_style = self.setting("Tab style").into();
         c.ui.pane_frames = self.setting("Pane frames") == "on";
         c.ui.single_pane_frame = self.setting("Single pane frame") == "on";
         match self.setting("Status bar") {
@@ -210,6 +241,7 @@ impl App {
             ("theme", "name", s(&c.theme.name)),
             ("ui", "icons", s(&c.ui.icons)),
             ("ui", "border", s(&c.ui.border)),
+            ("ui", "tab_style", s(&c.ui.tab_style)),
             ("ui", "pane_frames", b(c.ui.pane_frames)),
             ("ui", "single_pane_frame", b(c.ui.single_pane_frame)),
             ("status_bar", "show", b(c.status_bar.show)),
@@ -234,10 +266,15 @@ impl App {
 
     // ───────────────────────────── drawing ─────────────────────────────
 
+    fn hit(&self, r: Rect, h: Hit) {
+        self.hits.borrow_mut().push((r, h));
+    }
+
     fn draw(&mut self, f: &mut Frame) {
         // Settings preview the edited theme live.
         let res = if self.screen == Screen::Settings { self.edited_config().resolved() } else { self.res.clone() };
         let th = &res.theme;
+        self.hits.borrow_mut().clear();
         f.fill(f.area(), Style::new(th.menu_fg, th.menu_bg));
         let hints: Vec<(&str, &str)> = match self.screen {
             Screen::Main => self.draw_main(f, &res),
@@ -249,7 +286,9 @@ impl App {
         let hints = match &self.overlay {
             Overlay::None => hints,
             Overlay::Confirm { message, .. } => {
-                widgets::confirm(f, &res, message);
+                let (yes, no) = widgets::confirm(f, &res, message);
+                self.hit(yes, Hit::Yes);
+                self.hit(no, Hit::No);
                 vec![("y", "yes"), ("n", "no")]
             }
             Overlay::Rename { from, input, error } => {
@@ -257,10 +296,21 @@ impl App {
                 vec![("⏎", "rename"), ("esc", "cancel")]
             }
         };
-        widgets::hint_bar(f, &res, &hints, self.message.as_ref().map(|(m, e)| (m.as_str(), *e)));
+        let bar = widgets::hint_bar(f, &res, &hints, self.message.as_ref().map(|(m, e)| (m.as_str(), *e)));
+        for (r, label) in bar {
+            let code = match label.as_str() {
+                "esc" => Some(KeyCode::Esc),
+                "⏎" => Some(KeyCode::Enter),
+                l if l.chars().count() == 1 => l.chars().next().map(KeyCode::Char),
+                _ => None,
+            };
+            if let Some(c) = code {
+                self.hit(r, Hit::Key(c));
+            }
+        }
     }
 
-    fn header(&self, f: &mut Frame, res: &Resolved, area: Rect, subtitle: &str) -> u16 {
+    fn header(&self, f: &mut Frame, res: &Resolved, area: Rect) -> u16 {
         let th = &res.theme;
         let logo = if self.cfg.ui.logo {
             format!("{}  l a z y  {}", res.icons.logo, res.icons.logo)
@@ -269,10 +319,7 @@ impl App {
         };
         let x = area.x + area.w.saturating_sub(str_width(&logo)) / 2;
         f.text(x, area.y, &logo, Style::new(th.accent, th.menu_bg).bold(), area.right());
-        let tag = subtitle;
-        let x = area.x + area.w.saturating_sub(str_width(tag)) / 2;
-        f.text(x, area.y + 1, tag, Style::new(th.muted, th.menu_bg), area.right());
-        area.y + 3
+        area.y + 2
     }
 
     fn card(&self, f: &Frame, w: u16, h: u16) -> Rect {
@@ -285,11 +332,11 @@ impl App {
         let ic = &res.icons;
         let shown = self.sessions.len().min(5) as u16;
         let more = if self.sessions.len() > 5 { 1 } else { 0 };
-        let h = 3 + MAIN_ITEMS as u16 + 1 + if shown > 0 { 1 + shown + more } else { 1 };
+        let h = 2 + MAIN_ITEMS as u16 + 1 + if shown > 0 { 1 + shown + more } else { 1 };
         let card = self.card(f, 58, h + 2);
         f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
         let inner = Rect::new(card.x + 3, card.y + 1, card.w.saturating_sub(6), card.h.saturating_sub(2));
-        let mut y = self.header(f, res, inner, "Minimal · Lightweight · Intuitive · Kawaii");
+        let mut y = self.header(f, res, inner);
 
         let n = self.sessions.len();
         let attach_label = if n == 0 {
@@ -306,7 +353,9 @@ impl App {
         ];
         for (i, (icon, label, key)) in items.iter().enumerate() {
             let sel = i == self.main_sel;
-            widgets::menu_item(f, res, Rect::new(inner.x, y, inner.w, 1), icon, label, key, sel, i == 1 && n == 0);
+            let r = Rect::new(inner.x, y, inner.w, 1);
+            widgets::menu_item(f, res, r, icon, label, key, sel, i == 1 && n == 0);
+            self.hit(r, Hit::Main(i));
             y += 1;
         }
         y += 1;
@@ -315,8 +364,10 @@ impl App {
             let line = "─".repeat(inner.w.saturating_sub(10) as usize);
             f.text(inner.x + 9, y, &line, Style::new(th.border_inactive, th.menu_bg), inner.right());
             y += 1;
-            for s in self.sessions.iter().take(5) {
-                widgets::session_row(f, res, Rect::new(inner.x, y, inner.w, 1), s, false);
+            for (i, s) in self.sessions.iter().take(5).enumerate() {
+                let r = Rect::new(inner.x, y, inner.w, 1);
+                widgets::session_row(f, res, r, s, false);
+                self.hit(r, Hit::Session(i));
                 y += 1;
             }
             if self.sessions.len() > 5 {
@@ -359,6 +410,7 @@ impl App {
         for (row, i) in (start..self.sessions.len()).take(visible).enumerate() {
             let r = Rect::new(inner.x, inner.y + 1 + row as u16, inner.w, 1);
             widgets::session_row(f, res, r, &self.sessions[i], i == self.list_sel);
+            self.hit(r, Hit::Session(i));
         }
         if manage {
             vec![("↑↓", "move"), ("⏎", "attach"), ("r", "rename"), ("x", "end"), ("n", "new"), ("esc", "back")]
@@ -393,11 +445,13 @@ impl App {
         if let Some(c) = field(f, inner.y + 2, "Directory", &fm.dir, fm.field == 1, "~") {
             cursor = Some(c);
         }
+        self.hit(Rect::new(inner.x, inner.y, inner.w, 1), Hit::Field(0));
+        self.hit(Rect::new(inner.x, inner.y + 2, inner.w, 1), Hit::Field(1));
         let ly = inner.y + 4;
         let ls =
             if fm.field == 2 { Style::new(th.accent, th.menu_bg).bold() } else { Style::new(th.menu_fg, th.menu_bg) };
         f.text(inner.x, ly, "Layout", ls, inner.right());
-        widgets::layout_picker(
+        let cards = widgets::layout_picker(
             f,
             res,
             &self.cfg,
@@ -406,6 +460,9 @@ impl App {
             fm.layout,
             fm.field == 2,
         );
+        for (r, i) in cards {
+            self.hit(r, Hit::Layout(i));
+        }
 
         let by = inner.y + 14;
         let create_sel = fm.field == 3;
@@ -417,6 +474,7 @@ impl App {
         };
         let bx = inner.x + inner.w.saturating_sub(str_width(&btn)) / 2;
         f.text(bx, by, &btn, bs, inner.right());
+        self.hit(Rect::new(bx, by, str_width(&btn), 1), Hit::Create);
         if let Some(e) = &fm.error {
             let e = truncate(e, inner.w);
             let x = inner.x + inner.w.saturating_sub(str_width(&e)) / 2;
@@ -454,6 +512,7 @@ impl App {
                 i == self.settings_sel,
                 disabled,
             );
+            self.hit(Rect::new(inner.x, y, inner.w, 1), Hit::Setting(i));
             y += 1;
         }
         let ssh_state = if shell::is_installed(&self.ssh_shell) { "on" } else { "off" };
@@ -466,6 +525,7 @@ impl App {
             self.settings_sel == self.settings.len(),
             false,
         );
+        self.hit(Rect::new(inner.x, y, inner.w, 1), Hit::Setting(self.settings.len()));
         y += 1;
         widgets::setting_row(
             f,
@@ -476,6 +536,7 @@ impl App {
             self.settings_sel == total - 1,
             false,
         );
+        self.hit(Rect::new(inner.x, y, inner.w, 1), Hit::Setting(total - 1));
         y += 1;
         // Tips for the choices that depend on the terminal you type in.
         let tip = if direct && cfg!(target_os = "macos") || direct && std::env::var_os("SSH_TTY").is_some() {
@@ -567,6 +628,15 @@ impl App {
             return Some(MenuResult::Exit);
         }
         self.message = None;
+        // Backspace goes back like Esc, except where it edits text.
+        let typing = matches!(self.overlay, Overlay::Rename { .. })
+            || (matches!(self.overlay, Overlay::None) && self.screen == Screen::New && self.form.field < 2);
+        let top = matches!(self.overlay, Overlay::None) && self.screen == Screen::Main;
+        let k = if k.code == KeyCode::Backspace && !typing && !top {
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+        } else {
+            k
+        };
         match std::mem::replace(&mut self.overlay, Overlay::None) {
             Overlay::None => {}
             Overlay::Confirm { message, action } => {
@@ -853,8 +923,64 @@ impl App {
     }
 }
 
+impl App {
+    fn mouse(&mut self, m: MouseEvent) -> Option<MenuResult> {
+        let key = |c: KeyCode| KeyEvent::new(c, KeyModifiers::NONE);
+        let hit = self.hits.borrow().iter().rev().find(|(r, _)| r.contains(m.column, m.row)).map(|(_, h)| *h);
+        let overlay = !matches!(self.overlay, Overlay::None);
+        match m.kind {
+            MouseEventKind::ScrollUp => return self.key(key(KeyCode::Up)),
+            MouseEventKind::ScrollDown => return self.key(key(KeyCode::Down)),
+            // Hovering moves the highlight.
+            MouseEventKind::Moved if !overlay => match (hit, self.screen) {
+                (Some(Hit::Main(i)), Screen::Main) => self.main_sel = i,
+                (Some(Hit::Session(i)), Screen::Manage) => self.list_sel = i,
+                (Some(Hit::Setting(i)), Screen::Settings) => self.settings_sel = i,
+                _ => {}
+            },
+            MouseEventKind::Down(MouseButton::Left) => match hit {
+                Some(Hit::Key(c)) => return self.key(key(c)),
+                Some(Hit::Yes) => return self.key(key(KeyCode::Char('y'))),
+                Some(Hit::No) => return self.key(key(KeyCode::Char('n'))),
+                _ if overlay => {}
+                Some(Hit::Main(i)) => {
+                    self.main_sel = i;
+                    return self.key(key(KeyCode::Enter));
+                }
+                Some(Hit::Session(i)) => {
+                    if self.screen == Screen::Main || self.list_sel == i {
+                        return self.sessions.get(i).map(|s| MenuResult::Attach(s.name.clone()));
+                    }
+                    self.list_sel = i;
+                }
+                Some(Hit::Field(i)) => self.form.field = i,
+                Some(Hit::Layout(i)) => {
+                    self.form.field = 2;
+                    self.form.layout = i;
+                }
+                Some(Hit::Create) => {
+                    self.form.field = 3;
+                    return self.key(key(KeyCode::Enter));
+                }
+                Some(Hit::Setting(i)) => {
+                    if self.settings_sel != i {
+                        self.settings_sel = i;
+                    } else if i < self.settings.len() {
+                        return self.key(key(KeyCode::Right));
+                    } else {
+                        return self.key(key(KeyCode::Enter));
+                    }
+                }
+                None => {}
+            },
+            _ => {}
+        }
+        None
+    }
+}
+
 fn run(app: &mut App) -> Result<MenuResult, String> {
-    let guard = TermGuard::enter(false)?;
+    let guard = TermGuard::enter(app.cfg.general.mouse)?;
     let writer = Writer { truecolor: app.cfg.truecolor() };
     let mut prev: Option<Frame> = None;
     let mut out = io::stdout();
@@ -894,6 +1020,11 @@ fn run(app: &mut App) -> Result<MenuResult, String> {
                 }
             }
             Ok(Event::Resize(_, _)) => prev = None,
+            Ok(Event::Mouse(m)) => {
+                if let Some(r) = app.mouse(m) {
+                    break Ok(r);
+                }
+            }
             Ok(Event::Paste(text)) => {
                 let input = match (&mut app.overlay, app.screen, app.form.field) {
                     (Overlay::Rename { input, .. }, _, _) => Some(input),

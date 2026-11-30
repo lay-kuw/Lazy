@@ -75,14 +75,23 @@ impl TextInput {
 }
 
 /// The key hint line at the very bottom of the screen.
-pub fn hint_bar(f: &mut Frame, res: &Resolved, hints: &[(&str, &str)], message: Option<(&str, bool)>) {
+/// Draws the hint line; returns where each hint is, for mouse clicks.
+pub fn hint_bar(
+    f: &mut Frame,
+    res: &Resolved,
+    hints: &[(&str, &str)],
+    message: Option<(&str, bool)>,
+) -> Vec<(Rect, String)> {
     let th = &res.theme;
     let y = f.h.saturating_sub(1);
     f.fill(Rect::new(0, y, f.w, 1), Style::new(th.status_fg, th.status_bg));
     let mut x = 1;
+    let mut hits = Vec::new();
     for (k, d) in hints {
+        let x0 = x;
         let kx = f.text(x, y, &format!(" {k} "), Style::new(th.selected_fg, th.accent).bold(), f.w);
         x = f.text(kx + 1, y, d, Style::new(th.muted, th.status_bg), f.w) + 2;
+        hits.push((Rect::new(x0, y, x.saturating_sub(x0 + 1), 1), k.to_string()));
     }
     if let Some((m, err)) = message {
         let color = if err { th.warning } else { th.accent3 };
@@ -92,6 +101,7 @@ pub fn hint_bar(f: &mut Frame, res: &Resolved, hints: &[(&str, &str)], message: 
             f.text(f.w - w - 1, y, &m, Style::new(color, th.status_bg).bold(), f.w);
         }
     }
+    hits
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -206,8 +216,9 @@ pub fn layout_picker(
     names: &[String],
     sel: usize,
     focused: bool,
-) {
+) -> Vec<(Rect, usize)> {
     let th = &res.theme;
+    let mut hits = Vec::new();
     let card_w: u16 = 14;
     let gap: u16 = 2;
     let per = ((r.w + gap) / (card_w + gap)).max(1) as usize;
@@ -218,6 +229,7 @@ pub fn layout_picker(
     let x0 = r.x + r.w.saturating_sub(total) / 2;
     for (slot, i) in (start..names.len()).take(per).enumerate() {
         let x = x0 + slot as u16 * (card_w + gap);
+        hits.push((Rect::new(x, r.y, card_w, 7), i));
         let is_sel = i == sel;
         let color = if is_sel { if focused { th.accent } else { th.accent2 } } else { th.border_inactive };
         if let Some(l) = cfg.find_layout(&names[i]) {
@@ -239,6 +251,7 @@ pub fn layout_picker(
     if start + per < names.len() {
         f.text(x0 + total + 1, r.y + 2, "›", Style::new(th.accent, th.menu_bg), r.right() + 1);
     }
+    hits
 }
 
 /// A miniature lazy screen showing the theme, borders, icons and bar.
@@ -317,7 +330,8 @@ pub fn preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     }
 }
 
-pub fn confirm(f: &mut Frame, res: &Resolved, message: &str) {
+/// Returns the yes / no buttons for mouse clicks.
+pub fn confirm(f: &mut Frame, res: &Resolved, message: &str) -> (Rect, Rect) {
     let th = &res.theme;
     let w = 54.min(f.w.saturating_sub(4));
     let lines = crate::render::wrap(message, w.saturating_sub(4));
@@ -330,10 +344,14 @@ pub fn confirm(f: &mut Frame, res: &Resolved, message: &str) {
         f.text(r.x + 2, r.y + 2 + i as u16, l, Style::new(th.menu_fg, th.menu_bg), r.right() - 1);
     }
     let y = r.bottom() - 2;
-    let x = f.text(r.x + 2, y, " y ", Style::new(th.selected_fg, th.warning).bold(), r.right());
+    let x0 = r.x + 2;
+    let x = f.text(x0, y, " y ", Style::new(th.selected_fg, th.warning).bold(), r.right());
     let x = f.text(x + 1, y, "yes", Style::new(th.menu_fg, th.menu_bg), r.right());
-    let x = f.text(x + 3, y, " n ", Style::new(th.selected_fg, th.accent3).bold(), r.right());
-    f.text(x + 1, y, "no", Style::new(th.menu_fg, th.menu_bg), r.right());
+    let yes = Rect::new(x0, y, x - x0, 1);
+    let x1 = x + 3;
+    let x = f.text(x1, y, " n ", Style::new(th.selected_fg, th.accent3).bold(), r.right());
+    let x = f.text(x + 1, y, "no", Style::new(th.menu_fg, th.menu_bg), r.right());
+    (yes, Rect::new(x1, y, x - x1, 1))
 }
 
 pub fn prompt(f: &mut Frame, res: &Resolved, title: &str, input: &TextInput, error: Option<&str>) {

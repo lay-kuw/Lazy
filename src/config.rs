@@ -80,6 +80,9 @@ pub struct Ui {
     pub truecolor: String,
     /// Show the little key popup after pressing the prefix.
     pub hints_popup: bool,
+    /// Shape of the active tab: theme (the theme's own), round, slant,
+    /// trapezoid, arrow, flame, pixel or flat. Shapes need a Nerd Font.
+    pub tab_style: String,
 }
 
 impl Default for Ui {
@@ -92,6 +95,7 @@ impl Default for Ui {
             logo: true,
             truecolor: "auto".into(),
             hints_popup: true,
+            tab_style: "theme".into(),
         }
     }
 }
@@ -226,6 +230,17 @@ impl Config {
             ));
             theme::border("rounded").unwrap()
         });
+        let tab_style = if self.ui.tab_style == "theme" { theme.deco.tab_style } else { self.ui.tab_style.as_str() };
+        let caps = theme::tab_caps(tab_style).unwrap_or_else(|| {
+            let names: Vec<&str> = theme::TAB_STYLES.iter().map(|t| t.0).collect();
+            errors.push(format!(
+                "[ui] tab_style = '{}'{} must be theme or one of: {}",
+                self.ui.tab_style,
+                suggest(&self.ui.tab_style, &names),
+                names.join(", ")
+            ));
+            ("", "")
+        });
         if !["auto", "always", "never"].contains(&self.ui.truecolor.as_str()) {
             errors.push(format!("[ui] truecolor = '{}' must be auto, always or never", self.ui.truecolor));
         }
@@ -308,7 +323,13 @@ impl Config {
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
-        Ok(Resolved { theme, icons: Icons::get(icon_set), border, keymap: Keymap { direct, prefix, bindings } })
+        let mut icons = Icons::get(icon_set);
+        if icon_set != IconSet::Ascii {
+            icons.logo = if icon_set == IconSet::Nerd { theme.deco.logo_nerd } else { theme.deco.logo };
+            icons.pane_icons = theme.deco.pane_icons;
+        }
+        (icons.pill_l, icons.pill_r) = if icon_set == IconSet::Nerd { caps } else { ("", "") };
+        Ok(Resolved { theme, icons, border, keymap: Keymap { direct, prefix, bindings } })
     }
 
     /// Resolve, falling back to defaults piece by piece on error.
