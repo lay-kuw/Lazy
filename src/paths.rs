@@ -68,6 +68,12 @@ pub fn socket_path(name: &str) -> io::Result<PathBuf> {
     Ok(runtime_dir()?.join(format!("{name}.sock")))
 }
 
+/// Held (flock) by the server that owns the name, so two servers can never
+/// claim the same session name at once.
+pub fn lock_path(name: &str) -> io::Result<PathBuf> {
+    Ok(runtime_dir()?.join(format!("{name}.lock")))
+}
+
 pub fn log_file(name: &str) -> PathBuf {
     state_dir().join(format!("{name}.log"))
 }

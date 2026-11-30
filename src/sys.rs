@@ -268,31 +268,107 @@ pub fn load_average() -> Option<f64> {
     (n >= 1).then_some(v[0])
 }
 
-/// Memory in use, in percent (Linux only).
+/// Memory in use, in percent.
 pub fn memory_used_percent() -> Option<u8> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let field = |name: &str| -> Option<f64> {
-        text.lines().find(|l| l.starts_with(name))?.split_whitespace().nth(1)?.parse().ok()
-    };
-    let total = field("MemTotal:")?;
-    let avail = field("MemAvailable:")?;
-    (total > 0.0).then(|| (((total - avail) / total) * 100.0).round().clamp(0.0, 100.0) as u8)
+    #[cfg(target_os = "macos")]
+    {
+        macos_memory_used_percent()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let field = |name: &str| -> Option<f64> {
+            text.lines().find(|l| l.starts_with(name))?.split_whitespace().nth(1)?.parse().ok()
+        };
+        let total = field("MemTotal:")?;
+        let avail = field("MemAvailable:")?;
+        (total > 0.0).then(|| (((total - avail) / total) * 100.0).round().clamp(0.0, 100.0) as u8)
+    }
 }
 
-/// Battery level in percent and whether it is charging (Linux only).
-pub fn battery() -> Option<(u8, bool)> {
-    let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
-    for e in dir.flatten() {
-        let p = e.path();
-        let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
-        if kind.trim() != "Battery" {
-            continue;
+/// Like Activity Monitor's "Memory Used": app memory + wired + compressed.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc's mach bindings point to the mach2 crate
+fn macos_memory_used_percent() -> Option<u8> {
+    unsafe {
+        let mut total: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        if libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&mut total as *mut u64).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        ) != 0
+            || total == 0
+        {
+            return None;
         }
-        let cap: u8 = std::fs::read_to_string(p.join("capacity")).ok()?.trim().parse().ok()?;
-        let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
-        return Some((cap.min(100), status.trim() == "Charging"));
+        let mut vm: libc::vm_statistics64 = std::mem::zeroed();
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        let r = libc::host_statistics64(
+            libc::mach_host_self(),
+            libc::HOST_VM_INFO64,
+            (&mut vm as *mut libc::vm_statistics64).cast(),
+            &mut count,
+        );
+        if r != 0 {
+            return None;
+        }
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as u64;
+        let app = (vm.internal_page_count as u64).saturating_sub(vm.purgeable_count as u64);
+        let used = (app + vm.wire_count as u64 + vm.compressor_page_count as u64) * page;
+        Some(((used as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8)
     }
-    None
+}
+
+/// Battery level in percent and whether it is charging.
+pub fn battery() -> Option<(u8, bool)> {
+    #[cfg(target_os = "macos")]
+    {
+        // `pmset` is a process launch; ask at most once a minute.
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        type Reading = Option<(u8, bool)>;
+        static CACHE: Mutex<Option<(Instant, Reading)>> = Mutex::new(None);
+        let mut c = CACHE.lock().ok()?;
+        if let Some((at, v)) = *c {
+            if at.elapsed() < Duration::from_secs(60) {
+                return v;
+            }
+        }
+        let v = std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
+            .ok()
+            .and_then(|o| parse_pmset(&String::from_utf8_lossy(&o.stdout)));
+        *c = Some((Instant::now(), v));
+        v
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
+        for e in dir.flatten() {
+            let p = e.path();
+            let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+            if kind.trim() != "Battery" {
+                continue;
+            }
+            let cap: u8 = std::fs::read_to_string(p.join("capacity")).ok()?.trim().parse().ok()?;
+            let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
+            return Some((cap.min(100), status.trim() == "Charging"));
+        }
+        None
+    }
+}
+
+/// `pmset -g batt` → (percent, charging).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_pmset(out: &str) -> Option<(u8, bool)> {
+    let line = out.lines().find(|l| l.contains("InternalBattery"))?;
+    let pct = line.split('\t').nth(1)?.split('%').next()?.trim().parse::<u8>().ok()?;
+    let charging = line.contains("; charging") || line.contains("; charged") || line.contains("finishing charge");
+    Some((pct.min(100), charging))
 }
 
 /// Current git branch (or short commit) of the repository containing `dir`.
@@ -336,4 +412,37 @@ pub fn tilde(p: &std::path::Path) -> String {
         }
     }
     s
+}
+
+/// Open `path` and take an exclusive, non-blocking lock on it. The lock
+/// lasts as long as the returned file is open.
+pub fn try_lock(path: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(path)?;
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_is_readable() {
+        let m = memory_used_percent();
+        assert!(m.is_some_and(|p| p <= 100), "{m:?}");
+    }
+
+    #[test]
+    fn pmset_output_parses() {
+        let out =
+            "Now drawing from 'AC Power'\n -InternalBattery-0 (id=123)\t85%; charging; 0:42 remaining present: true\n";
+        assert_eq!(parse_pmset(out), Some((85, true)));
+        let out = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t17%; discharging; 1:02 remaining\n";
+        assert_eq!(parse_pmset(out), Some((17, false)));
+        assert_eq!(parse_pmset("Now drawing from 'AC Power'\n"), None);
+    }
 }

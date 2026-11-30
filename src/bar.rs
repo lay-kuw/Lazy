@@ -13,17 +13,23 @@ pub struct Seg {
     pub bold: bool,
     /// Click target (tab index or a special marker), if any.
     pub tag: Option<usize>,
+    /// When space runs out, lower priorities go first.
+    pub priority: u8,
 }
 
 impl Seg {
     pub fn new(text: impl Into<String>, fg: Color, bg: Color) -> Seg {
-        Seg { text: text.into(), fg, bg, bold: true, tag: None }
+        Seg { text: text.into(), fg, bg, bold: true, tag: None, priority: 50 }
     }
     pub fn plain(text: impl Into<String>, fg: Color, bg: Color) -> Seg {
-        Seg { text: text.into(), fg, bg, bold: false, tag: None }
+        Seg { text: text.into(), fg, bg, bold: false, tag: None, priority: 50 }
     }
     pub fn tag(mut self, t: Option<usize>) -> Seg {
         self.tag = t;
+        self
+    }
+    pub fn priority(mut self, p: u8) -> Seg {
+        self.priority = p;
         self
     }
     fn width(&self) -> u16 {
@@ -90,7 +96,8 @@ pub fn draw(
     // Right: mirror image, starting with a cap out of the bar.
     let mut segs = right.to_vec();
     while !segs.is_empty() && left_end + side_width(&segs, bar, nerd, false) + 1 > r.right() {
-        segs.remove(0);
+        let (i, _) = segs.iter().enumerate().min_by_key(|(_, s)| s.priority).expect("not empty");
+        segs.remove(i);
     }
     let rw = side_width(&segs, bar, nerd, false);
     let rx = r.right().saturating_sub(rw);

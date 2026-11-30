@@ -45,7 +45,7 @@ pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
                 on_mouse(srv, client, m);
             }
         }
-        Event::Paste(text) => on_paste(srv, &text),
+        Event::Paste(text) => on_paste(srv, client, &text),
         Event::Resize(cols, rows) => {
             if let Some(c) = srv.clients.iter_mut().find(|c| c.id == client) {
                 c.cols = cols.max(10);
@@ -70,7 +70,10 @@ pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
     }
 }
 
-fn on_paste(srv: &mut Server, text: &str) {
+fn on_paste(srv: &mut Server, client: ClientId, text: &str) {
+    if foreign(srv, client) {
+        return;
+    }
     match &mut srv.mode {
         Mode::Prompt(p) => {
             for c in text.chars().filter(|c| !c.is_control()) {
@@ -118,7 +121,18 @@ fn send_key_to_pane(srv: &mut Server, k: &KeyEvent) {
     srv.dirty |= dirty;
 }
 
+/// Another client has a popup or mode open; this client's input should
+/// neither answer it nor close it.
+fn foreign(srv: &Server, client: ClientId) -> bool {
+    !matches!(srv.mode, Mode::Normal) && srv.mode_client.is_some_and(|c| c != client)
+}
+
 fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
+    if foreign(srv, client) {
+        // Keep typing into the pane as usual.
+        send_key_to_pane(srv, &k);
+        return;
+    }
     // In lazy's own popups Backspace goes back like Esc.
     let k = if k.code == KeyCode::Backspace && !matches!(srv.mode, Mode::Normal | Mode::Prompt(_)) {
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
@@ -258,7 +272,7 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
         }
         Mode::Scroll => {
             srv.mode = Mode::Scroll;
-            scroll_key(srv, &k);
+            scroll_key(srv, client, &k);
         }
         Mode::Prompt(mut p) => match k.code {
             KeyCode::Esc => {}
@@ -367,7 +381,7 @@ fn edit_prompt(p: &mut Prompt, k: &KeyEvent) {
     }
 }
 
-fn scroll_key(srv: &mut Server, k: &KeyEvent) {
+fn scroll_key(srv: &mut Server, client: ClientId, k: &KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let Some(p) = srv.active_pane_mut() else { return };
     let rows = p.term.screen_lines() as i32;
@@ -422,7 +436,7 @@ fn scroll_key(srv: &mut Server, k: &KeyEvent) {
     }
     if let Some(text) = copy.filter(|s| !s.is_empty()) {
         let n = text.chars().count();
-        srv.copy_to_clipboard(&text);
+        srv.copy_to_clipboard(&text, Some(client));
         srv.toast(format!("copied {n} characters ✿"));
     }
     if exit {
@@ -454,13 +468,17 @@ fn pane_at(srv: &Server, x: u16, y: u16) -> Option<(PaneId, Rect)> {
 fn grid_point(srv: &Server, id: PaneId, inner: Rect, x: u16, y: u16) -> Point {
     let p = &srv.panes[&id];
     let off = p.term.grid().display_offset() as i32;
-    let cx = x.clamp(inner.x, inner.right().saturating_sub(1)) - inner.x;
-    let cy = y.clamp(inner.y, inner.bottom().saturating_sub(1)) - inner.y;
+    // max() keeps the bounds ordered even for a pane squeezed to nothing.
+    let cx = x.clamp(inner.x, inner.right().saturating_sub(1).max(inner.x)) - inner.x;
+    let cy = y.clamp(inner.y, inner.bottom().saturating_sub(1).max(inner.y)) - inner.y;
     Point::new(Line(cy as i32 - off), Column(cx as usize))
 }
 
 fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
     let (x, y) = (m.column, m.row);
+    if foreign(srv, client) {
+        return;
+    }
 
     // Popups own the screen while open.
     match srv.mode.clone() {
@@ -509,6 +527,30 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
                 _ => return,
             }
             srv.dirty = true;
+            return;
+        }
+        Mode::Confirm(_) | Mode::Picker(_) => {
+            use super::PopupHit;
+            let hit = srv.popup_hits.borrow().iter().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h);
+            let key = |c: KeyCode| KeyEvent::new(c, KeyModifiers::NONE);
+            match (m.kind, hit) {
+                (MouseEventKind::Down(MouseButton::Left), Some(PopupHit::Yes)) => {
+                    on_key(srv, client, key(KeyCode::Char('y')))
+                }
+                (MouseEventKind::Down(MouseButton::Left), Some(PopupHit::No)) => {
+                    on_key(srv, client, key(KeyCode::Char('n')))
+                }
+                (MouseEventKind::Moved | MouseEventKind::Down(MouseButton::Left), Some(PopupHit::Item(i))) => {
+                    if let Mode::Picker(p) = &mut srv.mode {
+                        p.selected = i;
+                    }
+                    srv.dirty = true;
+                    if matches!(m.kind, MouseEventKind::Down(_)) {
+                        on_key(srv, client, key(KeyCode::Enter));
+                    }
+                }
+                _ => {}
+            }
             return;
         }
         Mode::PickPane { sel } => {
@@ -580,7 +622,7 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
                     let text = srv.panes.get(&id).and_then(|p| p.term.selection_to_string()).unwrap_or_default();
                     if !text.is_empty() && srv.cfg.general.copy_on_select {
                         let n = text.chars().count();
-                        srv.copy_to_clipboard(&text);
+                        srv.copy_to_clipboard(&text, Some(client));
                         srv.toast(format!("copied {n} characters ✿"));
                     }
                 }

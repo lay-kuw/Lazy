@@ -24,6 +24,13 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     if name.chars().count() > 32 {
         return Err("session name is too long (32 characters max)".into());
     }
+    // Socket paths are limited in bytes (about 100); Japanese takes 3 each.
+    if name.len() > 60 {
+        return Err(format!(
+            "session name is too long ({} bytes, 60 max — Japanese characters use 3 bytes each, so up to 20 of them)",
+            name.len()
+        ));
+    }
     if name.starts_with('.') || name.starts_with('-') {
         return Err("session name can't start with '.' or '-'".into());
     }
@@ -50,7 +57,15 @@ fn request(path: &Path, req: &Request) -> io::Result<Response> {
 }
 
 fn socket_of(name: &str) -> Result<PathBuf, String> {
-    paths::socket_path(name).map_err(|e| format!("cannot use the runtime directory: {e}"))
+    let p = paths::socket_path(name).map_err(|e| format!("cannot use the runtime directory: {e}"))?;
+    // sun_path is 104 bytes on macOS, 108 on Linux.
+    if p.as_os_str().len() >= 100 {
+        return Err(format!(
+            "session name '{name}' is too long for this system's socket path ({}); try a shorter one",
+            p.display()
+        ));
+    }
+    Ok(p)
 }
 
 pub fn exists(name: &str) -> bool {
@@ -168,8 +183,10 @@ pub fn create(name: &str, layout: &str, cwd: Option<&Path>) -> Result<(), String
     let mut child = cmd.spawn().map_err(|e| format!("cannot start the session server: {e}"))?;
 
     let start = Instant::now();
+    let pid = child.id();
     while start.elapsed() < Duration::from_secs(5) {
-        if info_at(&sock).is_some() {
+        // Only our own server counts: another `lazy new` may have won the name.
+        if info_at(&sock).is_some_and(|i| i.pid == pid) {
             // The server double-forks? No: it stays our child until we exit,
             // and is reparented to init afterwards. Reap it if it dies early.
             std::thread::spawn(move || {
@@ -178,6 +195,9 @@ pub fn create(name: &str, layout: &str, cwd: Option<&Path>) -> Result<(), String
             return Ok(());
         }
         if let Ok(Some(status)) = child.try_wait() {
+            if exists(name) {
+                return Err(format!("session '{name}' already exists"));
+            }
             let log = paths::log_file(name);
             return Err(format!("the session server stopped right away ({status}); see {}", log.display()));
         }
@@ -208,6 +228,7 @@ pub fn kill(name: &str) -> Result<(), String> {
 
 pub fn rename(old: &str, new: &str) -> Result<(), String> {
     validate_name(new)?;
+    socket_of(new)?;
     if old == new {
         return Ok(());
     }
@@ -300,5 +321,7 @@ mod tests {
         assert!(validate_name(".hidden").is_err());
         assert!(validate_name("ls").is_err());
         assert!(validate_name(&"x".repeat(40)).is_err());
+        assert!(validate_name(&"あ".repeat(20)).is_ok());
+        assert!(validate_name(&"あ".repeat(21)).is_err());
     }
 }

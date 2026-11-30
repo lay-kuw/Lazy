@@ -350,7 +350,6 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
         }
     };
     let sb = &cfg.status_bar;
-    let on = |m: &str| sb.left.iter().chain(&sb.center).chain(&sb.right).any(|x| x == m);
     let sample = |m: &str| -> Vec<(String, Style)> {
         match m {
             "logo" if cfg.ui.logo => vec![(ic.logo.into(), Style::new(th.accent, th.status_bg).bold())],
@@ -398,9 +397,9 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
             "load" => vec![(if ic.load.is_empty() { "load 0.42".into() } else { iconic(ic.load, "0.42") }, plain)],
             "mem" => vec![(if ic.mem.is_empty() { "mem 38%".into() } else { iconic(ic.mem, "38%") }, plain)],
             "battery" => vec![(if ic.load.is_empty() { "bat 80%".into() } else { "\u{f240} 80%".into() }, plain)],
-            "date" if on("time") => vec![],
+            "date" if crate::config::same_side(sb, "date", "time") => vec![],
             "date" => vec![("11/30".into(), plain)],
-            "time" if on("date") => vec![(iconic(ic.clock, "11/30 12:34"), plain)],
+            "time" if crate::config::same_side(sb, "date", "time") => vec![(iconic(ic.clock, "11/30 12:34"), plain)],
             "time" => vec![(iconic(ic.clock, "12:34"), plain)],
             "text" => vec![(
                 if cfg.status_bar.text.is_empty() { "hello ✿".into() } else { cfg.status_bar.text.clone() },
@@ -521,7 +520,7 @@ pub fn confirm(f: &mut Frame, res: &Resolved, message: &str) -> (Rect, Rect) {
 /// A small centered box with a few lines of text.
 pub fn message_box(f: &mut Frame, res: &Resolved, title: &str, lines: &[&str]) {
     let th = &res.theme;
-    let w = (lines.iter().map(|l| str_width(l)).max().unwrap_or(10) + 6).clamp(30, f.w.saturating_sub(4));
+    let w = (lines.iter().map(|l| str_width(l)).max().unwrap_or(10) + 6).max(30).min(f.w.saturating_sub(4));
     let h = lines.len() as u16 + 4;
     let r = Rect::new(0, 0, f.w, f.h.saturating_sub(1)).centered(w, h);
     f.fill(r, Style::new(th.menu_fg, th.menu_bg));

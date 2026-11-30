@@ -260,15 +260,29 @@ impl Frame {
     pub fn text(&mut self, x: u16, y: u16, s: &str, style: Style, max_x: u16) -> u16 {
         let max_x = max_x.min(self.w);
         let mut cx = x;
+        let mut last: Option<u16> = None;
         for ch in s.chars() {
             let cw = char_width(ch);
             if cw == 0 {
+                // Combining marks, variation selectors, ZWJ: keep them with
+                // the character they belong to (e.g. か + ゙ from macOS NFD).
+                if let Some(lx) = last {
+                    if let Some(cell) = self.get_mut(lx, y) {
+                        let mut e = cell.extra.as_deref().unwrap_or("").to_string();
+                        e.push(ch);
+                        cell.extra = Some(Arc::from(e));
+                    }
+                }
                 continue;
             }
             if cx + cw > max_x {
                 break;
             }
-            cx += self.put(cx, y, ch, style);
+            let w = self.put(cx, y, ch, style);
+            if w > 0 {
+                last = Some(cx);
+            }
+            cx += w;
         }
         cx
     }
@@ -532,6 +546,16 @@ mod tests {
         let end = f.text(0, 0, "aあい", Style::default(), 3);
         assert_eq!(end, 3);
         assert_eq!(f.get(2, 0).ch, SPACER);
+    }
+
+    #[test]
+    fn combining_marks_stay() {
+        let mut f = Frame::new(10, 1);
+        let end = f.text(0, 0, "か\u{3099}a", Style::default(), 10);
+        assert_eq!(end, 3);
+        assert_eq!(f.get(0, 0).ch, 'か');
+        assert_eq!(f.get(0, 0).extra.as_deref(), Some("\u{3099}"));
+        assert_eq!(f.get(2, 0).ch, 'a');
     }
 
     #[test]

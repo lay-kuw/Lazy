@@ -131,6 +131,37 @@ pub const STATUS_MODULES: &[&str] = &[
     "load", "mem", "battery", "date", "time", "text",
 ];
 
+/// How much a module matters when the bar is too narrow: lower ones are
+/// dropped first. Mode and hints (messages) are kept longest.
+pub fn module_priority(m: &str) -> u8 {
+    match m {
+        "mode" => 100,
+        "hints" => 95,
+        "tabs" => 90,
+        "session" => 85,
+        "logo" => 80,
+        "time" => 70,
+        "pane" => 60,
+        "cwd" => 55,
+        "git" => 50,
+        "process" => 45,
+        "date" => 40,
+        "ssh" => 35,
+        "host" => 30,
+        "user" => 25,
+        "clients" => 20,
+        "load" => 15,
+        "mem" => 12,
+        "battery" => 10,
+        _ => 5,
+    }
+}
+
+/// Whether two modules sit in the same part (left / center / right) of the bar.
+pub fn same_side(sb: &StatusBar, a: &str, b: &str) -> bool {
+    [&sb.left, &sb.center, &sb.right].iter().any(|l| l.iter().any(|x| x == a) && l.iter().any(|x| x == b))
+}
+
 pub fn module_label(m: &str) -> &'static str {
     match m {
         "logo" => "logo (symbol)",
@@ -528,17 +559,11 @@ pub fn edit() -> Result<(), String> {
 /// file is kept as `config.toml.bak`.
 pub fn write_values(values: &[(&str, &str, toml::Value)]) -> Result<PathBuf, String> {
     let path = paths::config_file();
-    let mut table: toml::Table = match fs::read_to_string(&path) {
-        Ok(t) => t.parse().map_err(|e| format!("cannot update {}: {e}", path.display()))?,
-        Err(_) => toml::Table::new(),
-    };
-    for (section, key, value) in values {
-        let sec = table.entry(section.to_string()).or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        if let toml::Value::Table(t) = sec {
-            t.insert(key.to_string(), value.clone());
-        }
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let mut text = apply_values(&old, values).map_err(|e| format!("cannot update {}: {e}", path.display()))?;
+    if old.trim().is_empty() {
+        text = format!("# lazy config — edited by `lazy config`. Full reference: `lazy config default`\n\n{text}");
     }
-    let text = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
     // Make sure what we write is valid before touching the file.
     Config::parse(&text)?;
     if let Some(dir) = path.parent() {
@@ -547,14 +572,80 @@ pub fn write_values(values: &[(&str, &str, toml::Value)]) -> Result<PathBuf, Str
     if path.exists() {
         let _ = fs::copy(&path, path.with_extension("toml.bak"));
     }
-    let header = "# lazy config — edited by `lazy config`. Full reference: `lazy config default`\n\n";
-    fs::write(&path, format!("{header}{text}")).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
+}
+
+/// Set values in a TOML document, keeping everything else (comments,
+/// order, spacing) as it was.
+pub fn apply_values(old: &str, values: &[(&str, &str, toml::Value)]) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = old.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    for (section, key, value) in values {
+        if !doc.get(section).is_some_and(|i| i.is_table_like()) {
+            doc[*section] = toml_edit::table();
+        }
+        let new = to_item(value);
+        let slot = &mut doc[*section][*key];
+        match (slot.as_value(), new) {
+            // Keep the comment that may follow the old value on its line.
+            (Some(oldv), toml_edit::Item::Value(mut v)) => {
+                *v.decor_mut() = oldv.decor().clone();
+                *slot = toml_edit::Item::Value(v);
+            }
+            (_, item) => *slot = item,
+        }
+    }
+    Ok(doc.to_string())
+}
+
+fn to_item(v: &toml::Value) -> toml_edit::Item {
+    use toml_edit::value;
+    match v {
+        toml::Value::String(s) => value(s.as_str()),
+        toml::Value::Boolean(b) => value(*b),
+        toml::Value::Integer(i) => value(*i),
+        toml::Value::Float(f) => value(*f),
+        toml::Value::Array(a) => {
+            let mut arr = toml_edit::Array::new();
+            for x in a {
+                if let toml_edit::Item::Value(v) = to_item(x) {
+                    arr.push(v);
+                }
+            }
+            value(arr)
+        }
+        toml::Value::Table(t) => {
+            let mut tb = toml_edit::Table::new();
+            for (k, x) in t {
+                tb[k.as_str()] = to_item(x);
+            }
+            toml_edit::Item::Table(tb)
+        }
+        other => value(other.to_string()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_keeps_comments() {
+        let old = "# my settings\n[theme]\n# pink!\nname = \"sakura\" # fav\n\n[ui]\nborder = \"bold\"\n";
+        let new = apply_values(
+            old,
+            &[
+                ("theme", "name", toml::Value::String("candy".into())),
+                ("status_bar", "left", toml::Value::Array(vec![toml::Value::String("logo".into())])),
+            ],
+        )
+        .unwrap();
+        assert!(new.contains("# my settings"));
+        assert!(new.contains("# pink!"));
+        assert!(new.contains("name = \"candy\" # fav"), "{new}");
+        assert!(new.contains("border = \"bold\""));
+        Config::parse(&new).unwrap();
+    }
 
     #[test]
     fn empty_config_is_default() {

@@ -47,6 +47,7 @@ struct Client {
     rows: u16,
     writer: Writer,
     prev: Option<Frame>,
+    ssh: bool,
 }
 
 pub struct Tab {
@@ -88,7 +89,8 @@ pub struct Prompt {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConfirmKind {
     KillSession,
-    CloseTab,
+    /// Index of the tab the question was about.
+    CloseTab(usize),
     ClosePane(PaneId),
 }
 
@@ -154,6 +156,8 @@ pub struct Server {
     res: Resolved,
     cwd: PathBuf,
     sock: PathBuf,
+    /// Our claim on the session name (see `paths::lock_path`).
+    lock: fs::File,
     tx: SyncSender<Ev>,
 
     panes: HashMap<PaneId, Pane>,
@@ -165,7 +169,6 @@ pub struct Server {
     clients: Vec<Client>,
     cols: u16,
     rows: u16,
-    ssh: bool,
 
     mode: Mode,
     /// Client that opened the current popup (for "switch session").
@@ -187,6 +190,16 @@ pub struct Server {
     quit: bool,
     last_minute: u64,
     pub stats: Stats,
+    /// Clickable parts of the popup drawn in the last frame.
+    pub popup_hits: std::cell::RefCell<Vec<(Rect, PopupHit)>>,
+}
+
+/// Something clickable inside a popup.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PopupHit {
+    Yes,
+    No,
+    Item(usize),
 }
 
 static NEXT_CLIENT: AtomicU32 = AtomicU32::new(1);
@@ -210,6 +223,10 @@ pub fn run(args: ServerArgs) {
 
 fn serve(args: ServerArgs) -> Result<(), String> {
     let sock = paths::socket_path(&args.name).map_err(|e| e.to_string())?;
+    // Claim the name first: only one server can hold this lock, so a second
+    // `lazy new` racing us can't remove our socket.
+    let lock_path = paths::lock_path(&args.name).map_err(|e| e.to_string())?;
+    let lock = sys::try_lock(&lock_path).map_err(|_| format!("session '{}' is already running", args.name))?;
     if UnixStream::connect(&sock).is_ok() {
         return Err(format!("session '{}' is already running", args.name));
     }
@@ -236,6 +253,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         res,
         cwd: args.cwd.clone(),
         sock,
+        lock,
         tx,
         panes: HashMap::new(),
         next_pane: 1,
@@ -245,7 +263,6 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         clients: Vec::new(),
         cols: args.cols.max(10),
         rows: args.rows.max(4),
-        ssh: false,
         mode: Mode::Normal,
         mode_client: None,
         owner: None,
@@ -262,6 +279,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         quit: false,
         last_minute: 0,
         stats: Stats::default(),
+        popup_hits: std::cell::RefCell::new(Vec::new()),
         cfg,
     };
 
@@ -417,17 +435,25 @@ impl Server {
             rows: info.rows.max(4),
             writer: Writer { truecolor: info.truecolor },
             prev: None,
+            ssh: info.ssh,
         });
-        self.ssh = info.ssh;
         self.last_attached = sys::now();
         self.owner = Some(id);
         self.resize(info.cols, info.rows);
         self.dirty = true;
     }
 
+    /// Send a message that must arrive (detach, switch, ...). If the client's
+    /// queue is full of frames, hand it to a helper thread instead of
+    /// dropping it.
     fn send_to(&self, id: ClientId, msg: ServerMsg) {
         if let Some(c) = self.clients.iter().find(|c| c.id == id) {
-            let _ = c.tx.try_send(msg);
+            if let Err(TrySendError::Full(msg)) = c.tx.try_send(msg) {
+                let tx = c.tx.clone();
+                let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
+                    let _ = tx.send(msg);
+                });
+            }
         }
     }
 
@@ -437,9 +463,21 @@ impl Server {
         }
     }
 
-    pub fn copy_to_clipboard(&mut self, text: &str) {
+    /// Whether the client using the session came over SSH.
+    pub fn owner_ssh(&self) -> bool {
+        self.clients.iter().find(|c| Some(c.id) == self.owner).or(self.clients.last()).is_some_and(|c| c.ssh)
+    }
+
+    /// Put text on the clipboard of one terminal (the one that copied), via
+    /// OSC 52. `None`: the terminal in use.
+    pub fn copy_to_clipboard(&mut self, text: &str, client: Option<ClientId>) {
         let seq = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
-        self.broadcast_raw(seq.as_bytes());
+        let target = client.or(self.owner);
+        for c in &self.clients {
+            if target.is_none() || Some(c.id) == target {
+                let _ = c.tx.try_send(ServerMsg::Output(seq.clone().into_bytes()));
+            }
+        }
     }
 
     fn render(&mut self) {
@@ -522,11 +560,18 @@ impl Server {
             return Ok(());
         }
         let target = paths::socket_path(new).map_err(|e| e.to_string())?;
+        // Claim the new name with the same lock new sessions use.
+        let new_lock_path = paths::lock_path(new).map_err(|e| e.to_string())?;
+        let new_lock = sys::try_lock(&new_lock_path).map_err(|_| format!("a session named '{new}' already exists"))?;
         if UnixStream::connect(&target).is_ok() {
             return Err(format!("a session named '{new}' already exists"));
         }
         fs::rename(&self.sock, &target).map_err(|e| format!("rename failed: {e}"))?;
         let _ = fs::rename(paths::log_file(&self.name), paths::log_file(new));
+        if let Ok(old) = paths::lock_path(&self.name) {
+            let _ = fs::remove_file(old);
+        }
+        self.lock = new_lock;
         self.sock = target;
         self.name = new.to_string();
         self.dirty = true;
@@ -621,6 +666,9 @@ impl Server {
             p.hangup();
         }
         let _ = fs::remove_file(&self.sock);
+        if let Ok(p) = paths::lock_path(&self.name) {
+            let _ = fs::remove_file(p);
+        }
         // Give writer threads a moment to flush the goodbye.
         std::thread::sleep(Duration::from_millis(50));
         eprintln!("[{}] server '{}' exiting", sys::strftime(sys::now(), "%F %T"), self.name);
@@ -760,7 +808,7 @@ impl Server {
                         self.dirty = true;
                     }
                 }
-                TermEvent::ClipboardStore(_, text) => self.copy_to_clipboard(&text),
+                TermEvent::ClipboardStore(_, text) => self.copy_to_clipboard(&text, None),
                 TermEvent::Bell => self.broadcast_raw(b"\x07"),
                 _ => {}
             }
@@ -985,7 +1033,10 @@ impl Server {
     pub fn act(&mut self, client: ClientId, a: Action) {
         use Action::*;
         self.mode = Mode::Normal;
-        if !self.cfg.general.tabs && matches!(a, NewTab | RenameTab) {
+        // Popups and modes belong to the client that opened them.
+        self.mode_client = Some(client);
+        let tab_action = matches!(a, NewTab | RenameTab | CloseTab | NextTab | PrevTab | GoToTab(_) | PickTab);
+        if !self.cfg.general.tabs && tab_action && (matches!(a, NewTab | RenameTab) || self.tabs.len() <= 1) {
             self.toast("tabs are off — turn them on in lazy config");
             return;
         }
@@ -1067,7 +1118,7 @@ impl Server {
                 let busy = self.tab().root.panes().iter().any(|p| self.is_busy(*p));
                 if n > 1 || busy {
                     self.mode = Mode::Confirm(Confirm {
-                        kind: ConfirmKind::CloseTab,
+                        kind: ConfirmKind::CloseTab(self.active_tab),
                         message: format!("Close tab '{}' and its {} pane(s)?", self.tab().name, n),
                     });
                 } else {
@@ -1145,7 +1196,12 @@ impl Server {
         self.mode = Mode::Normal;
         match kind {
             ConfirmKind::KillSession => self.quit = true,
-            ConfirmKind::CloseTab => self.close_tab(),
+            ConfirmKind::CloseTab(i) => {
+                if i < self.tabs.len() {
+                    self.switch_tab(i);
+                    self.close_tab();
+                }
+            }
             ConfirmKind::ClosePane(id) => self.remove_pane(id),
         }
         self.dirty = true;

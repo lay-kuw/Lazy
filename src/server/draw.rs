@@ -208,6 +208,7 @@ impl Server {
     }
 
     pub fn compose(&mut self) -> Frame {
+        self.popup_hits.borrow_mut().clear();
         let mut f = Frame::new(self.cols, self.rows);
         let th = self.res.theme.clone();
         let area = self.main_area();
@@ -458,14 +459,14 @@ impl Server {
                 // With the date on too, both sit together after the clock: ◷ 11/30 12:34
                 let now = crate::sys::now();
                 let mut t = crate::sys::strftime(now, &self.cfg.status_bar.time_format);
-                if self.module_on("date") {
+                if crate::config::same_side(&self.cfg.status_bar, "date", "time") {
                     t = format!("{} {t}", crate::sys::strftime(now, "%m/%d"));
                 }
                 vec![span(iconic(ic.clock, &t), plain)]
             }
-            "date" if self.module_on("time") => vec![],
+            "date" if crate::config::same_side(&self.cfg.status_bar, "date", "time") => vec![],
             "date" => vec![span(crate::sys::strftime(crate::sys::now(), "%m/%d"), plain)],
-            "ssh" if self.ssh => vec![span(
+            "ssh" if self.owner_ssh() => vec![span(
                 if ic.ssh == "ssh" { "ssh".to_string() } else { iconic(ic.ssh, "ssh") },
                 Style::new(th.accent3, th.status_bg),
             )],
@@ -548,11 +549,6 @@ impl Server {
         }
     }
 
-    fn module_on(&self, m: &str) -> bool {
-        let sb = &self.cfg.status_bar;
-        sb.left.iter().chain(&sb.center).chain(&sb.right).any(|x| x == m)
-    }
-
     fn modules(&self, names: &[String]) -> Vec<Vec<Span>> {
         names
             .iter()
@@ -624,7 +620,7 @@ impl Server {
                                 let fg = if th.colorful { color } else { th.tab_inactive_fg };
                                 Seg::plain(label, fg, th.border_inactive)
                             };
-                            out.push(seg.tag(Some(i)));
+                            out.push(seg.tag(Some(i)).priority(crate::config::module_priority("tabs")));
                         }
                     }
                     other => {
@@ -635,13 +631,21 @@ impl Server {
                         let mut text: String = m.iter().map(|s| s.text.as_str()).collect::<String>().trim().to_string();
                         let tag = m[0].tab;
                         if other == "hints" {
-                            out.push(Seg::plain(text, th.status_fg, bar).tag(tag));
+                            out.push(
+                                Seg::plain(text, th.status_fg, bar)
+                                    .tag(tag)
+                                    .priority(crate::config::module_priority("hints")),
+                            );
                             continue;
                         }
                         if other == "logo" {
                             text = format!("{text} lazy");
                         }
-                        out.push(Seg::new(text, th.tab_active_fg, self.rainbow(k)).tag(tag));
+                        out.push(
+                            Seg::new(text, th.tab_active_fg, self.rainbow(k))
+                                .tag(tag)
+                                .priority(crate::config::module_priority(other)),
+                        );
                         k += 1;
                     }
                 }
@@ -675,12 +679,14 @@ impl Server {
 
         let width = |v: &[Span]| v.iter().map(|s| str_width(&s.text)).sum::<u16>();
         let lw = width(&left) + 1;
-        // Drop right modules from the front until everything fits.
-        let mut right_list = self.modules(&sb.right);
-        let mut right = self.join(right_list.clone());
-        while !right_list.is_empty() && lw + width(&right) + 2 > self.cols {
-            right_list.remove(0);
-            right = self.join(right_list.clone());
+        // Too wide? Drop the least important right modules first.
+        let mut names: Vec<String> = sb.right.clone();
+        let mut right = self.join(self.modules(&names));
+        while !names.is_empty() && lw + width(&right) + 2 > self.cols {
+            let (i, _) =
+                names.iter().enumerate().min_by_key(|(_, n)| crate::config::module_priority(n)).expect("not empty");
+            names.remove(i);
+            right = self.join(self.modules(&names));
         }
         if lw + width(&right) + 2 > self.cols {
             right.clear();
@@ -786,7 +792,7 @@ impl Server {
         let nrows = (entries.len() as u16).div_ceil(ncols);
         let w = ncols * colw + 3;
         let h = nrows + 3;
-        if w > area.w || h > area.h {
+        if w + 1 > area.w || h > area.h {
             return None;
         }
         let r = Rect::new(area.right() - w - 1, area.bottom() - h, w, h);
@@ -823,7 +829,7 @@ impl Server {
     pub(super) fn tab_picker_layout(&self) -> Option<(Rect, Vec<Rect>)> {
         let area = self.main_area();
         let lines: Vec<String> = self.tab_lines();
-        let w = (lines.iter().map(|l| str_width(l)).max().unwrap_or(10) + 8).clamp(30, area.w.saturating_sub(2));
+        let w = (lines.iter().map(|l| str_width(l)).max().unwrap_or(10) + 8).max(30).min(area.w.saturating_sub(2));
         let h = (lines.len() as u16 + 3).min(area.h);
         if w < 10 || h < 4 {
             return None;
@@ -1024,10 +1030,15 @@ impl Server {
             f.text(inner.x, inner.y + 1 + i as u16, l, Style::new(th.menu_fg, th.menu_bg), inner.right());
         }
         let y = inner.y + lines.len() as u16 + 2;
-        let x = f.text(inner.x, y, " y ", Style::new(th.selected_fg, th.warning).bold(), inner.right());
+        let x0 = inner.x;
+        let x = f.text(x0, y, " y ", Style::new(th.selected_fg, th.warning).bold(), inner.right());
         let x = f.text(x + 1, y, "yes", Style::new(th.menu_fg, th.menu_bg), inner.right());
-        let x = f.text(x + 3, y, " n ", Style::new(th.selected_fg, th.accent3).bold(), inner.right());
-        f.text(x + 1, y, "no", Style::new(th.menu_fg, th.menu_bg), inner.right());
+        let x1 = x + 3;
+        let x = f.text(x1, y, " n ", Style::new(th.selected_fg, th.accent3).bold(), inner.right());
+        let x = f.text(x + 1, y, "no", Style::new(th.menu_fg, th.menu_bg), inner.right());
+        let mut hits = self.popup_hits.borrow_mut();
+        hits.push((Rect::new(x0, y, x1 - 3 - x0, 1), super::PopupHit::Yes));
+        hits.push((Rect::new(x1, y, x - x1, 1), super::PopupHit::No));
     }
 
     fn draw_picker(&self, f: &mut Frame, p: &super::Picker) {
@@ -1055,6 +1066,7 @@ impl Server {
             let base =
                 if sel { Style::new(th.selected_fg, th.selected_bg) } else { Style::new(th.menu_fg, th.menu_bg) };
             f.fill(Rect::new(inner.x, y, inner.w, 1), base);
+            self.popup_hits.borrow_mut().push((Rect::new(inner.x, y, inner.w, 1), super::PopupHit::Item(i)));
             let ptr = if sel { ic.pointer } else { " " };
             if i == 0 {
                 f.text(inner.x, y, &format!("{ptr} {} new session", ic.new), base.bold(), inner.right());
