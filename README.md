@@ -25,11 +25,13 @@ shows you which keys you can press, so you don't need a cheat sheet.
 - **Made for SSH.** Sessions live in a background server, so they survive
   detaching and dropped connections. You can opt in to showing the menu when
   you log in over SSH.
-- **A pastel look by default.** Seven color themes (sakura, lavender, mint,
-  tokyo-night, tokyo-neon, cyber-city, mono), and a symbol of your choice for
-  the logo and the pane icons (flower, heart, star, sparkle, music, moon,
-  diamond, shape). Icons can be Nerd Font, Unicode or ASCII, and there are
-  five border styles.
+- **A pastel look by default.** Twelve themes: four soft single-color ones
+  (sakura, lavender, sky, gray) and colorful ones (candy, rainbow, sunset,
+  aurora, cafe, tokyo-night, tokyo-neon, cyber-city) that give each tab and
+  pane its own color. Pick a symbol for the logo and the pane icons (flower,
+  heart, star, sparkle, music, moon, diamond, shape); with `icons = "nerd"`
+  they become Nerd Font icons. Optional deluxe status bar with a colored
+  capsule for every item.
 
 > **Nerd Font icons** are drawn by the terminal on the machine you type on, so
 > the font only needs to be installed there (for example on your Mac), not on
@@ -141,7 +143,9 @@ With `keys.style = "direct"`, these work without a prefix: `Alt+n` (new pane),
 > | Alacritty | `[window] option_as_alt = "Both"` |
 >
 > If you'd rather not change the terminal, keep `keys.style = "prefix"`, or
-> bind the actions to other keys under `[keys.direct_bindings]`.
+> pick your own keys in `lazy config` → **Shortcuts**: choose an action, press
+> Enter, then press the new keys. (On a Mac without "Option as Meta" you can
+> even use the characters Option types, like `†`.)
 
 Prefer panes only? Set `general.tabs = false` (or **Tabs: off** in
 `lazy config`). That hides the tab bar and the tab keys.
@@ -203,7 +207,7 @@ lazy config check     # validate, with friendly errors
 
 ```toml
 [theme]
-name = "sakura"            # sakura | lavender | mint | tokyo-night | tokyo-neon | cyber-city | mono
+name = "sakura"            # sakura lavender sky gray | candy rainbow sunset aurora cafe tokyo-night tokyo-neon cyber-city
 [theme.colors]
 accent = "#f5a9c9"         # override any color
 
@@ -214,6 +218,7 @@ pane_frames = true
 symbol = "flower"          # flower | heart | star | sparkle | music | moon | diamond | shape
 
 [status_bar]
+style = "simple"           # simple | deluxe
 position = "bottom"
 left = ["logo", "session", "tabs"]
 right = ["mode", "hints", "host", "time"]
@@ -239,7 +244,7 @@ Errors point at the problem and suggest a fix:
 ```
 lazy: there's a problem in ~/.config/lazy/config.toml ✿
 
-  [theme] name = 'sakra' is not a theme (did you mean 'sakura'?) (available: sakura, lavender, mint, tokyo-night, tokyo-neon, cyber-city, mono)
+  [theme] name = 'sakra' is not a theme (did you mean 'sakura'?) (available: sakura, lavender, sky, gray, candy, rainbow, sunset, aurora, cafe, tokyo-night, tokyo-neon, cyber-city)
 ```
 
 ## How it works

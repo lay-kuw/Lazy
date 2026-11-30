@@ -107,6 +107,45 @@ impl Combo {
     }
 }
 
+impl Combo {
+    /// The form used in config files ("Alt+Left", "Ctrl+Space", "Alt+|").
+    pub fn config_name(&self) -> String {
+        let mut s = String::new();
+        if self.mods.contains(KeyModifiers::CONTROL) {
+            s.push_str("Ctrl+");
+        }
+        if self.mods.contains(KeyModifiers::ALT) {
+            s.push_str("Alt+");
+        }
+        if self.mods.contains(KeyModifiers::SHIFT) {
+            s.push_str("Shift+");
+        }
+        let key = match self.code {
+            KeyCode::Char(' ') => "Space".to_string(),
+            KeyCode::Char('+') => "plus".to_string(),
+            KeyCode::Char(c) => c.to_string(),
+            KeyCode::Enter => "Enter".into(),
+            KeyCode::Esc => "Esc".into(),
+            KeyCode::Tab => "Tab".into(),
+            KeyCode::Backspace => "Backspace".into(),
+            KeyCode::Left => "Left".into(),
+            KeyCode::Right => "Right".into(),
+            KeyCode::Up => "Up".into(),
+            KeyCode::Down => "Down".into(),
+            KeyCode::Home => "Home".into(),
+            KeyCode::End => "End".into(),
+            KeyCode::PageUp => "PageUp".into(),
+            KeyCode::PageDown => "PageDown".into(),
+            KeyCode::Insert => "Insert".into(),
+            KeyCode::Delete => "Delete".into(),
+            KeyCode::F(n) => format!("F{n}"),
+            other => format!("{other:?}"),
+        };
+        s.push_str(&key);
+        s
+    }
+}
+
 impl fmt::Display for Combo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.mods.contains(KeyModifiers::CONTROL) {
@@ -225,6 +264,45 @@ impl Action {
             }
         };
         Some(a)
+    }
+
+    /// The name used in config files (inverse of [`Action::parse`]).
+    pub fn name(&self) -> String {
+        use Action::*;
+        match self {
+            NewPane => "new-pane",
+            SplitRight => "split-right",
+            SplitDown => "split-down",
+            ClosePane => "close-pane",
+            FocusLeft => "focus-left",
+            FocusRight => "focus-right",
+            FocusUp => "focus-up",
+            FocusDown => "focus-down",
+            FocusNext => "focus-next",
+            PickPane => "move-pane",
+            PickTab => "move-tab",
+            ResizeLeft => "resize-left",
+            ResizeRight => "resize-right",
+            ResizeUp => "resize-up",
+            ResizeDown => "resize-down",
+            ResizeMode => "resize-mode",
+            Zoom => "zoom",
+            NewTab => "new-tab",
+            CloseTab => "close-tab",
+            NextTab => "next-tab",
+            PrevTab => "prev-tab",
+            GoToTab(n) => return format!("go-to-tab-{n}"),
+            RenameTab => "rename-tab",
+            RenameSession => "rename-session",
+            ScrollMode => "scroll-mode",
+            Sessions => "sessions",
+            Detach => "detach",
+            KillSession => "kill-session",
+            Help => "help",
+            SendPrefix => "send-prefix",
+            ReloadConfig => "reload-config",
+        }
+        .to_string()
     }
 
     pub fn describe(&self) -> String {
@@ -638,6 +716,18 @@ mod tests {
         let sgr = TermMode::SGR_MOUSE | TermMode::MOUSE_REPORT_CLICK;
         assert_eq!(encode_mouse(&ev, 4, 2, sgr).unwrap(), b"\x1b[<0;5;3M");
         assert_eq!(encode_mouse(&ev, 4, 2, TermMode::MOUSE_REPORT_CLICK).unwrap(), b"\x1b[M\x20\x25\x23");
+    }
+
+    #[test]
+    fn config_forms_roundtrip() {
+        for (k, a) in DEFAULT_PREFIX.iter().chain(DEFAULT_DIRECT) {
+            let c = Combo::parse(k).unwrap();
+            assert_eq!(Combo::parse(&c.config_name()).unwrap(), c, "{k}");
+            let act = Action::parse(a).unwrap();
+            assert_eq!(Action::parse(&act.name()), Some(act), "{a}");
+        }
+        let odd = Combo { code: KeyCode::Char('†'), mods: KeyModifiers::NONE };
+        assert_eq!(Combo::parse(&odd.config_name()).unwrap(), odd);
     }
 
     #[test]

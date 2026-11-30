@@ -25,28 +25,98 @@ pub struct Theme {
     pub selected_fg: Color,
     pub selected_bg: Color,
     pub warning: Color,
+    /// Colors handed out in turn: deluxe status segments, and (for colorful
+    /// themes) each tab and pane icon.
+    pub rainbow: Vec<Color>,
+    /// Colorful themes give every tab and pane its own color.
+    pub colorful: bool,
 }
 
 const fn hex(v: u32) -> Color {
     Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-pub const THEME_NAMES: &[&str] = &["sakura", "lavender", "mint", "tokyo-night", "tokyo-neon", "cyber-city", "mono"];
-
-/// Symbols: (name, logo, pane icons). Plain Unicode, so they show in any font.
-pub const SYMBOLS: &[(&str, &str, &[&str])] = &[
-    ("flower", "✿", &["✿", "❀", "✾", "❁", "✽", "❃"]),
-    ("heart", "♥", &["♥", "♡", "❥", "❦", "❧", "ღ"]),
-    ("star", "★", &["★", "☆", "✦", "✧", "✶", "✷"]),
-    ("sparkle", "✦", &["✦", "✧", "⋆", "✶", "✷", "✸"]),
-    ("music", "♪", &["♪", "♫", "♩", "♬", "♭", "♯"]),
-    ("moon", "☾", &["☾", "☽", "✦", "✧", "⋆", "✶"]),
-    ("diamond", "◆", &["◆", "◇", "❖", "◈", "⬥", "⬦"]),
-    ("shape", "●", &["●", "◆", "■", "▲", "◉", "◈"]),
+pub const THEME_NAMES: &[&str] = &[
+    "sakura",
+    "lavender",
+    "sky",
+    "gray",
+    "candy",
+    "rainbow",
+    "sunset",
+    "aurora",
+    "cafe",
+    "tokyo-night",
+    "tokyo-neon",
+    "cyber-city",
 ];
 
-pub fn symbol(name: &str) -> Option<(&'static str, &'static [&'static str])> {
-    SYMBOLS.iter().find(|(n, _, _)| *n == name).map(|(_, l, p)| (*l, *p))
+/// (name, logo, pane icons, Nerd Font logo, Nerd Font pane icons)
+pub type Symbol = (&'static str, &'static str, &'static [&'static str], &'static str, &'static [&'static str]);
+
+/// Symbols for the logo and the pane icons, in plain Unicode and Nerd Font forms.
+pub const SYMBOLS: &[Symbol] = &[
+    (
+        "flower",
+        "✿",
+        &["✿", "❀", "✾", "❁", "✽", "❃"],
+        "\u{f024a}",
+        &["\u{f024a}", "\u{f09f1}", "\u{f0d08}", "\u{f09f0}", "\u{f1885}", "\u{f0e66}"],
+    ),
+    (
+        "heart",
+        "♥",
+        &["♥", "♡", "❥", "❦", "❧", "ღ"],
+        "\u{f004}",
+        &["\u{f004}", "\u{f08a}", "\u{f0971}", "\u{f21e}", "\u{f10f1}", "\u{f0a56}"],
+    ),
+    (
+        "star",
+        "★",
+        &["★", "☆", "✦", "✧", "✶", "✷"],
+        "\u{f005}",
+        &["\u{f005}", "\u{f006}", "\u{f0a74}", "\u{f1741}", "\u{f0ae2}", "\u{f1567}"],
+    ),
+    (
+        "sparkle",
+        "✦",
+        &["✦", "✧", "⋆", "✶", "✷", "✸"],
+        "\u{f0674}",
+        &["\u{f0674}", "\u{f0ae2}", "\u{f0ae3}", "\u{f1741}", "\u{f0a74}", "\u{f006}"],
+    ),
+    (
+        "music",
+        "♪",
+        &["♪", "♫", "♩", "♬", "♭", "♯"],
+        "\u{f001}",
+        &["\u{f001}", "\u{f0387}", "\u{f0f74}", "\u{f0f71}", "\u{f02cb}", "\u{f036c}"],
+    ),
+    (
+        "moon",
+        "☾",
+        &["☾", "☽", "✦", "✧", "⋆", "✶"],
+        "\u{f186}",
+        &["\u{f186}", "\u{f0f65}", "\u{f0594}", "\u{f0f31}", "\u{f0f62}", "\u{f0f61}"],
+    ),
+    (
+        "diamond",
+        "◆",
+        &["◆", "◇", "❖", "◈", "⬥", "⬦"],
+        "\u{f01c8}",
+        &["\u{f01c8}", "\u{f219}", "\u{f08cf}", "\u{f08d0}", "\u{f08ce}", "\u{f08d1}"],
+    ),
+    (
+        "shape",
+        "●",
+        &["●", "◆", "■", "▲", "◉", "◈"],
+        "\u{f0831}",
+        &["\u{f111}", "\u{f0c8}", "\u{f0536}", "\u{f02d8}", "\u{f03c3}", "\u{f1db}"],
+    ),
+];
+
+/// (logo, pane icons) of a symbol, as Nerd Font glyphs or plain Unicode.
+pub fn symbol(name: &str, nerd: bool) -> Option<(&'static str, &'static [&'static str])> {
+    SYMBOLS.iter().find(|t| t.0 == name).map(|t| if nerd { (t.3, t.4) } else { (t.1, t.2) })
 }
 
 /// The colors a theme is made from; the rest is derived.
@@ -61,6 +131,8 @@ struct Palette {
     tab_fg: u32,
     status_fg: u32,
     warning: u32,
+    rainbow: &'static [u32],
+    colorful: bool,
 }
 
 fn from_palette(name: &str, p: Palette) -> Theme {
@@ -85,135 +157,69 @@ fn from_palette(name: &str, p: Palette) -> Theme {
         selected_fg: hex(p.bg),
         selected_bg: hex(p.accent),
         warning: hex(p.warning),
+        rainbow: p.rainbow.iter().map(|c| hex(*c)).collect(),
+        colorful: p.colorful,
     }
 }
 
-/// "Tokyo Night", "tokyo_night" and "tokyo-night" are the same theme.
+/// "Tokyo Night", "tokyo_night" and "tokyo-night" are the same theme;
+/// retired names map to their closest replacement.
 pub fn normalize_name(s: &str) -> String {
-    s.trim().to_lowercase().replace([' ', '_'], "-")
+    let n = s.trim().to_lowercase().replace([' ', '_'], "-");
+    match n.as_str() {
+        "mint" => "sky".into(),
+        "mono" => "gray".into(),
+        "peach" => "sunset".into(),
+        _ => n,
+    }
 }
 
 impl Theme {
     pub fn builtin(name: &str) -> Option<Theme> {
         let name = normalize_name(name);
-        let t = match name.as_str() {
-            // Pink first, lavender and mint as friends.
-            "sakura" => from_palette(
-                "sakura",
-                Palette {
-                    bg: 0x2a2230,
-                    fg: 0xf4ecf7,
-                    muted: 0x8f8499,
-                    accent: 0xf5a9c9,
-                    accent2: 0xc9b6f2,
-                    accent3: 0xa8e6cf,
-                    border: 0x5c5266,
-                    tab_fg: 0xb7abc2,
-                    status_fg: 0xd9cfe0,
-                    warning: 0xffb4a2,
-                },
-            ),
-            "lavender" => from_palette(
-                "lavender",
-                Palette {
-                    bg: 0x25223a,
-                    fg: 0xeeeafc,
-                    muted: 0x8a85a6,
-                    accent: 0xc3b1f5,
-                    accent2: 0xf5b8d6,
-                    accent3: 0x9fe3d3,
-                    border: 0x544e70,
-                    tab_fg: 0xaba5c8,
-                    status_fg: 0xd5d0ec,
-                    warning: 0xffb4a2,
-                },
-            ),
-            "mint" => from_palette(
-                "mint",
-                Palette {
-                    bg: 0x1f2b2a,
-                    fg: 0xe9f7f2,
-                    muted: 0x7f9993,
-                    accent: 0x9ee6c9,
-                    accent2: 0xf2b8d0,
-                    accent3: 0xc4b5f0,
-                    border: 0x4a5f5a,
-                    tab_fg: 0xa6c2bb,
-                    status_fg: 0xcfe6df,
-                    warning: 0xffb4a2,
-                },
-            ),
-            "tokyo-night" => from_palette(
-                "tokyo-night",
-                Palette {
-                    bg: 0x1a1b26,
-                    fg: 0xc0caf5,
-                    muted: 0x565f89,
-                    accent: 0x7aa2f7,
-                    accent2: 0xbb9af7,
-                    accent3: 0x9ece6a,
-                    border: 0x3b4261,
-                    tab_fg: 0xa9b1d6,
-                    status_fg: 0xa9b1d6,
-                    warning: 0xf7768e,
-                },
-            ),
-            "tokyo-neon" => from_palette(
-                "tokyo-neon",
-                Palette {
-                    bg: 0x0f0a1e,
-                    fg: 0xf2e9ff,
-                    muted: 0x7a6a9c,
-                    accent: 0xff2a6d,
-                    accent2: 0x05d9e8,
-                    accent3: 0x3df5a7,
-                    border: 0x3a2c5c,
-                    tab_fg: 0xb8a9d9,
-                    status_fg: 0xd9ccf5,
-                    warning: 0xffb86c,
-                },
-            ),
-            "cyber-city" => from_palette(
-                "cyber-city",
-                Palette {
-                    bg: 0x0b0f14,
-                    fg: 0xe6edf3,
-                    muted: 0x5c6f82,
-                    accent: 0xfcee0a,
-                    accent2: 0x00f0ff,
-                    accent3: 0xff2e88,
-                    border: 0x26333f,
-                    tab_fg: 0x9fb3c8,
-                    status_fg: 0xc5d4e3,
-                    warning: 0xff5c5c,
-                },
-            ),
-            // Only the 16 base colors: safe on any terminal.
-            "mono" => Theme {
-                name: "mono".into(),
-                bg: Color::Default,
-                fg: Color::Default,
-                muted: Color::Idx(8),
-                accent: Color::Idx(13),
-                accent2: Color::Idx(12),
-                accent3: Color::Idx(10),
-                border_active: Color::Idx(13),
-                border_inactive: Color::Idx(8),
-                tab_active_fg: Color::Idx(0),
-                tab_active_bg: Color::Idx(13),
-                tab_inactive_fg: Color::Default,
-                tab_inactive_bg: Color::Default,
-                status_fg: Color::Default,
-                status_bg: Color::Default,
-                menu_fg: Color::Default,
-                menu_bg: Color::Default,
-                selected_fg: Color::Idx(0),
-                selected_bg: Color::Idx(13),
-                warning: Color::Idx(9),
-            },
+        #[rustfmt::skip]
+        let p = match name.as_str() {
+            // ── one color, soft ──
+            "sakura" => Palette { bg: 0x2a2230, fg: 0xf4ecf7, muted: 0x8f8499, accent: 0xf5a9c9, accent2: 0xf9cbdf, accent3: 0xe88fb5,
+                border: 0x5c5266, tab_fg: 0xc9b3c2, status_fg: 0xe3d3dd, warning: 0xffb4a2,
+                rainbow: &[0xf5a9c9, 0xf9cbdf, 0xe88fb5, 0xfbd9e8], colorful: false },
+            "lavender" => Palette { bg: 0x25223a, fg: 0xeeeafc, muted: 0x8a85a6, accent: 0xc3b1f5, accent2: 0xd9cefa, accent3: 0xa995ee,
+                border: 0x544e70, tab_fg: 0xb4acd3, status_fg: 0xd8d2f0, warning: 0xffb4a2,
+                rainbow: &[0xc3b1f5, 0xd9cefa, 0xa995ee, 0xe6defc], colorful: false },
+            "sky" => Palette { bg: 0x1e2733, fg: 0xeaf4fb, muted: 0x7f93a6, accent: 0xa8d8f0, accent2: 0xc8e7f7, accent3: 0x86c3e6,
+                border: 0x4a5a6b, tab_fg: 0xa9c2d4, status_fg: 0xd0e3ef, warning: 0xffb4a2,
+                rainbow: &[0xa8d8f0, 0xc8e7f7, 0x86c3e6, 0xdcf0fa], colorful: false },
+            "gray" => Palette { bg: 0x232427, fg: 0xeeeeef, muted: 0x8a8c91, accent: 0xc8cad0, accent2: 0xdfe0e4, accent3: 0xa9acb3,
+                border: 0x4d4f55, tab_fg: 0xb0b2b8, status_fg: 0xd6d7da, warning: 0xffb4a2,
+                rainbow: &[0xc8cad0, 0xdfe0e4, 0xa9acb3, 0xeeeff1], colorful: false },
+            // ── colorful ──
+            "candy" => Palette { bg: 0x2b2133, fg: 0xfff5fb, muted: 0x9a8aa6, accent: 0xff8fc8, accent2: 0x8fe3cf, accent3: 0xffe08a,
+                border: 0x5e4a6b, tab_fg: 0xc9b8d6, status_fg: 0xecdff3, warning: 0xff9e9e,
+                rainbow: &[0xff8fc8, 0xffe08a, 0x8fe3cf, 0x9ec9ff, 0xc7a6ff], colorful: true },
+            "rainbow" => Palette { bg: 0x24242e, fg: 0xf5f5fa, muted: 0x8b8ba3, accent: 0xff9aa2, accent2: 0xb5ead7, accent3: 0xffdac1,
+                border: 0x50506a, tab_fg: 0xbdbdd3, status_fg: 0xe2e2ee, warning: 0xff8a8a,
+                rainbow: &[0xff9aa2, 0xffb7a0, 0xffdac1, 0xe2f0cb, 0xb5ead7, 0xa8c8f0, 0xc7ceea], colorful: true },
+            "sunset" => Palette { bg: 0x2a1f2d, fg: 0xfbeee6, muted: 0x9c8590, accent: 0xff9e7a, accent2: 0xf78fb3, accent3: 0xffd28a,
+                border: 0x5e4655, tab_fg: 0xd1b6bf, status_fg: 0xf0dcd6, warning: 0xff7a7a,
+                rainbow: &[0xffd28a, 0xff9e7a, 0xf78fb3, 0xc792ea, 0x8fa8ff], colorful: true },
+            "aurora" => Palette { bg: 0x141b26, fg: 0xe6f1f5, muted: 0x6f8596, accent: 0x7ee8c3, accent2: 0x8fb8ff, accent3: 0xc49bff,
+                border: 0x33455a, tab_fg: 0xa3b9c8, status_fg: 0xcfe0ea, warning: 0xff8fa3,
+                rainbow: &[0x7ee8c3, 0x6fd3e8, 0x8fb8ff, 0xc49bff, 0xf59bd8], colorful: true },
+            "cafe" => Palette { bg: 0x2a2420, fg: 0xf3e9dc, muted: 0x9b8b7c, accent: 0xd9a87e, accent2: 0xb8c4a0, accent3: 0xe3c08d,
+                border: 0x5a4c41, tab_fg: 0xc9b8a6, status_fg: 0xe6d9ca, warning: 0xe88c7a,
+                rainbow: &[0xd9a87e, 0xe3c08d, 0xb8c4a0, 0xc9a7a0, 0xa7b8c9], colorful: true },
+            "tokyo-night" => Palette { bg: 0x1a1b26, fg: 0xc0caf5, muted: 0x565f89, accent: 0x7aa2f7, accent2: 0xbb9af7, accent3: 0x9ece6a,
+                border: 0x3b4261, tab_fg: 0xa9b1d6, status_fg: 0xa9b1d6, warning: 0xf7768e,
+                rainbow: &[0x7aa2f7, 0xbb9af7, 0x7dcfff, 0x9ece6a, 0xe0af68, 0xf7768e], colorful: true },
+            "tokyo-neon" => Palette { bg: 0x0f0a1e, fg: 0xf2e9ff, muted: 0x7a6a9c, accent: 0xff2a6d, accent2: 0x05d9e8, accent3: 0x3df5a7,
+                border: 0x3a2c5c, tab_fg: 0xb8a9d9, status_fg: 0xd9ccf5, warning: 0xffb86c,
+                rainbow: &[0xff2a6d, 0x05d9e8, 0xd300c5, 0x3df5a7, 0xfcee0a], colorful: true },
+            "cyber-city" => Palette { bg: 0x0b0f14, fg: 0xe6edf3, muted: 0x5c6f82, accent: 0xfcee0a, accent2: 0x00f0ff, accent3: 0xff2e88,
+                border: 0x26333f, tab_fg: 0x9fb3c8, status_fg: 0xc5d4e3, warning: 0xff5c5c,
+                rainbow: &[0xfcee0a, 0x00f0ff, 0xff2e88, 0x7cff4f, 0xb967ff], colorful: true },
             _ => return None,
         };
-        Some(t)
+        Some(from_palette(&name, p))
     }
 
     /// Apply a `key = "color"` override. Returns false for unknown keys.
@@ -494,9 +500,10 @@ mod tests {
         for n in BORDER_NAMES {
             assert!(border(n).is_some(), "{n}");
         }
-        for (n, _, icons) in SYMBOLS {
-            assert!(icons.len() >= 6, "{n}");
+        for t in SYMBOLS {
+            assert!(t.2.len() >= 6 && t.4.len() >= 6, "{}", t.0);
         }
+        assert_eq!(Theme::builtin("mint").unwrap().name, "sky");
         assert_eq!(Theme::builtin("Tokyo Night").unwrap().name, "tokyo-night");
     }
 }

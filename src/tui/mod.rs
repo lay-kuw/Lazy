@@ -17,6 +17,7 @@ use crossterm::event::{
 use crate::client::TermGuard;
 use crate::config::{Config, Resolved};
 use crate::ipc::SessionInfo;
+use crate::keys::{Action, Combo, DEFAULT_DIRECT};
 use crate::render::{Frame, Rect, Style, Writer, str_width, truncate};
 use crate::{session, shell, theme};
 
@@ -36,6 +37,7 @@ enum Screen {
     New,
     Settings,
     Status,
+    Keys,
     Ssh,
 }
 
@@ -74,9 +76,13 @@ struct StatusEdit {
     sel: usize,
     /// Shown by the "text" module.
     text: String,
+    deluxe: bool,
 }
 
 const POSITIONS: [&str; 3] = ["bottom", "top", "hidden"];
+
+/// Rows above the module list in the status bar screen (position, style).
+const STATUS_HEAD: usize = 2;
 
 enum Overlay {
     None,
@@ -92,6 +98,10 @@ enum Overlay {
     /// Editing the status bar's custom text.
     StatusText {
         input: TextInput,
+    },
+    /// Waiting for the new shortcut of `binds[idx]`.
+    Capture {
+        idx: usize,
     },
 }
 
@@ -128,6 +138,7 @@ enum Hit {
     Create,
     Setting(usize),
     Status(usize),
+    Bind(usize),
     Yes,
     No,
     Key(KeyCode),
@@ -150,6 +161,9 @@ struct App {
     settings_sel: usize,
     settings_dirty: bool,
     status: StatusEdit,
+    /// Direct-style shortcuts being edited (empty until the screen is opened).
+    binds: Vec<(Action, Vec<Combo>)>,
+    binds_sel: usize,
     ssh_shell: String,
     message: Option<(String, bool)>,
     layouts: Vec<String>,
@@ -202,7 +216,9 @@ impl App {
             settings: Vec::new(),
             settings_sel: 0,
             settings_dirty: false,
-            status: StatusEdit { position: 0, modules: Vec::new(), sel: 0, text: String::new() },
+            status: StatusEdit { position: 0, modules: Vec::new(), sel: 0, text: String::new(), deluxe: false },
+            binds: Vec::new(),
+            binds_sel: 0,
             ssh_shell: shell::detect(),
             message: None,
             layouts,
@@ -264,6 +280,7 @@ impl App {
                 None
             }
         };
+        self.binds.clear();
         self.status = StatusEdit {
             position: if !sb.show {
                 2
@@ -275,6 +292,7 @@ impl App {
             modules: crate::config::STATUS_MODULES.iter().map(|m| (*m, place(m))).collect(),
             sel: 0,
             text: sb.text.clone(),
+            deluxe: sb.style == "deluxe",
         };
     }
 
@@ -299,6 +317,10 @@ impl App {
         let st = &self.status;
         c.status_bar.show = st.position != 2;
         c.status_bar.text = st.text.clone();
+        c.status_bar.style = if st.deluxe { "deluxe".into() } else { "simple".into() };
+        if !self.binds.is_empty() {
+            c.keys.direct_bindings = self.bind_overrides();
+        }
         if st.position != 2 {
             c.status_bar.position = POSITIONS[st.position].into();
         }
@@ -314,6 +336,61 @@ impl App {
         c.status_bar.center = list(Side::Center, &old.center);
         c.status_bar.right = list(Side::Right, &old.right);
         c
+    }
+
+    /// Load the direct shortcuts (as currently configured) for editing.
+    fn load_binds(&mut self) {
+        let mut c = self.edited_config();
+        c.keys.style = "direct".into();
+        let km = c.resolve().map(|r| r.keymap).unwrap_or_else(|_| {
+            let mut d = Config::default();
+            d.keys.style = "direct".into();
+            d.resolved().keymap
+        });
+        let mut order: Vec<Action> = Vec::new();
+        for (_, a) in DEFAULT_DIRECT {
+            let a = Action::parse(a).unwrap();
+            if !order.contains(&a) {
+                order.push(a);
+            }
+        }
+        for a in
+            [Action::FocusNext, Action::ResizeMode, Action::RenameSession, Action::KillSession, Action::ReloadConfig]
+        {
+            if !order.contains(&a) {
+                order.push(a);
+            }
+        }
+        self.binds = order
+            .into_iter()
+            .map(|a| (a, km.bindings.iter().filter(|(_, b)| *b == a).map(|(k, _)| *k).collect()))
+            .collect();
+    }
+
+    /// `[keys.direct_bindings]` entries that turn the defaults into `binds`.
+    fn bind_overrides(&self) -> std::collections::BTreeMap<String, String> {
+        let defaults: Vec<(Combo, Action)> =
+            DEFAULT_DIRECT.iter().map(|(k, a)| (Combo::parse(k).unwrap(), Action::parse(a).unwrap())).collect();
+        let now: Vec<(Combo, Action)> =
+            self.binds.iter().flat_map(|(a, ks)| ks.iter().map(move |k| (*k, *a))).collect();
+        let mut out = std::collections::BTreeMap::new();
+        for (k, a) in &defaults {
+            match now.iter().find(|(c, _)| c == k) {
+                Some((_, b)) if b == a => {}
+                Some((_, b)) => {
+                    out.insert(k.config_name(), b.name());
+                }
+                None => {
+                    out.insert(k.config_name(), "none".to_string());
+                }
+            }
+        }
+        for (k, a) in &now {
+            if !defaults.iter().any(|(c, _)| c == k) {
+                out.insert(k.config_name(), a.name());
+            }
+        }
+        out
     }
 
     fn save_settings(&mut self) {
@@ -334,6 +411,14 @@ impl App {
             ("status_bar", "center", arr(&c.status_bar.center)),
             ("status_bar", "right", arr(&c.status_bar.right)),
             ("status_bar", "text", s(&c.status_bar.text)),
+            ("status_bar", "style", s(&c.status_bar.style)),
+            (
+                "keys",
+                "direct_bindings",
+                toml::Value::Table(
+                    c.keys.direct_bindings.iter().map(|(k, v)| (k.clone(), toml::Value::String(v.clone()))).collect(),
+                ),
+            ),
             ("status_bar", "position", s(&c.status_bar.position)),
             ("keys", "style", s(&c.keys.style)),
             ("keys", "prefix", s(&c.keys.prefix)),
@@ -360,7 +445,7 @@ impl App {
 
     fn draw(&mut self, f: &mut Frame) {
         // Settings preview the edited theme live.
-        let res = if matches!(self.screen, Screen::Settings | Screen::Status) {
+        let res = if matches!(self.screen, Screen::Settings | Screen::Status | Screen::Keys) {
             self.edited_config().resolved()
         } else {
             self.res.clone()
@@ -374,6 +459,7 @@ impl App {
             Screen::New => self.draw_new(f, &res),
             Screen::Settings => self.draw_settings(f, &res),
             Screen::Status => self.draw_status(f, &res),
+            Screen::Keys => self.draw_keys(f, &res),
             Screen::Ssh => self.draw_ssh(f, &res),
         };
         let hints = match &self.overlay {
@@ -391,6 +477,16 @@ impl App {
             Overlay::StatusText { input } => {
                 widgets::prompt(f, &res, "Status bar text", input, None);
                 vec![("⏎", "ok"), ("esc", "cancel")]
+            }
+            Overlay::Capture { idx } => {
+                let what = self.binds.get(*idx).map(|(a, _)| a.describe()).unwrap_or_default();
+                widgets::message_box(
+                    f,
+                    &res,
+                    "New shortcut",
+                    &[&format!("Press the keys for \u{201c}{what}\u{201d}"), "", "Alt / Ctrl / F-keys work best."],
+                );
+                vec![("esc", "cancel"), ("backspace", "remove")]
             }
         };
         let bar = widgets::hint_bar(f, &res, &hints, self.message.as_ref().map(|(m, e)| (m.as_str(), *e)));
@@ -601,18 +697,19 @@ impl App {
         let direct = self.setting("Key style") == "direct";
         let mut y = inner.y;
         for (i, st) in self.settings.iter().enumerate() {
-            let disabled = st.label == "Prefix key" && direct;
+            let shortcuts = st.label == "Prefix key" && direct;
             let cur = &st.options[st.index];
-            let value = if disabled {
-                "— (direct style)".to_string()
+            let value = if shortcuts {
+                "customize ›".to_string()
             } else if st.label == "Symbol" {
-                let glyph = theme::symbol(cur).map(|(l, _)| l).unwrap_or("");
+                let glyph = theme::symbol(cur, self.setting("Icons") == "nerd").map(|(l, _)| l).unwrap_or("");
                 format!("‹ {glyph} {cur} ›")
             } else {
                 format!("‹ {cur} ›")
             };
             let r = Rect::new(inner.x, y, inner.w, 1);
-            widgets::setting_row(f, res, r, st.label, &value, i == self.settings_sel, disabled);
+            let label = if shortcuts { "Shortcuts" } else { st.label };
+            widgets::setting_row(f, res, r, label, &value, i == self.settings_sel, false);
             self.hit(r, Hit::Setting(i));
             y += 1;
         }
@@ -656,10 +753,32 @@ impl App {
         }
     }
 
+    fn draw_keys(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
+        let th = &res.theme;
+        let card = self.card(f, 60, self.binds.len() as u16 + 6);
+        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        f.text(card.x + 2, card.y, " Shortcuts ", Style::new(th.accent, th.menu_bg).bold(), card.right());
+        let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(4));
+        let visible = (inner.h as usize).max(1);
+        let start = self.binds_sel.saturating_sub(visible - 1);
+        for (row, i) in (start..self.binds.len()).take(visible).enumerate() {
+            let (a, keys) = &self.binds[i];
+            let r = Rect::new(inner.x, inner.y + row as u16, inner.w, 1);
+            let v = if keys.is_empty() {
+                "—".to_string()
+            } else {
+                keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join("  ")
+            };
+            widgets::setting_row_at(f, res, r, &a.describe(), &v, i == self.binds_sel, keys.is_empty(), 22);
+            self.hit(r, Hit::Bind(i));
+        }
+        vec![("↑↓", "move"), ("⏎", "change"), ("r", "default"), ("esc", "back")]
+    }
+
     fn draw_status(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
         let th = &res.theme;
         let st = &self.status;
-        let rows = st.modules.len() + 1;
+        let rows = st.modules.len() + STATUS_HEAD;
         let card = self.card(f, 64, rows as u16 + 8);
         f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
         f.text(card.x + 2, card.y, " Status bar ", Style::new(th.accent, th.menu_bg).bold(), card.right());
@@ -673,8 +792,12 @@ impl App {
             if i == 0 {
                 let v = format!("‹ {} ›", POSITIONS[st.position]);
                 widgets::setting_row_at(f, res, r, "Position", &v, sel, false, 34);
+            } else if i == 1 {
+                let v =
+                    if st.deluxe { format!("‹ {} deluxe ›", res.icons.logo) } else { "‹ simple ›".to_string() };
+                widgets::setting_row_at(f, res, r, "Style", &v, sel, false, 34);
             } else {
-                let (m, side) = st.modules[i - 1];
+                let (m, side) = st.modules[i - STATUS_HEAD];
                 let check = if side.is_some() { "[✓]" } else { "[ ]" };
                 let label = format!("{check} {}", crate::config::module_label(m));
                 let mut v = side.map(|s| format!("‹ {} ›", s.name())).unwrap_or_default();
@@ -700,7 +823,9 @@ impl App {
         }
         if st.sel == 0 {
             vec![("↑↓", "move"), ("←→", "position"), ("esc", "back")]
-        } else if st.modules[st.sel - 1].0 == "text" {
+        } else if st.sel == 1 {
+            vec![("↑↓", "move"), ("←→", "simple/deluxe"), ("esc", "back")]
+        } else if st.modules[st.sel - STATUS_HEAD].0 == "text" {
             vec![("↑↓", "move"), ("space", "on/off"), ("⏎", "write text"), ("←→", "left/center/right"), ("esc", "back")]
         } else {
             vec![("↑↓", "move"), ("space", "on/off"), ("←→", "left/center/right"), ("esc", "back")]
@@ -783,8 +908,9 @@ impl App {
         }
         self.message = None;
         // Backspace goes back like Esc, except where it edits text.
-        let typing = matches!(self.overlay, Overlay::Rename { .. } | Overlay::StatusText { .. })
-            || (matches!(self.overlay, Overlay::None) && self.screen == Screen::New && self.form.field < 2);
+        let typing =
+            matches!(self.overlay, Overlay::Rename { .. } | Overlay::StatusText { .. } | Overlay::Capture { .. })
+                || (matches!(self.overlay, Overlay::None) && self.screen == Screen::New && self.form.field < 2);
         let top = matches!(self.overlay, Overlay::None) && self.screen == Screen::Main;
         let k = if k.code == KeyCode::Backspace && !typing && !top {
             KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
@@ -799,6 +925,10 @@ impl App {
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {}
                     _ => self.overlay = Overlay::Confirm { message, action },
                 }
+                return None;
+            }
+            Overlay::Capture { idx } => {
+                self.capture(idx, k);
                 return None;
             }
             Overlay::StatusText { mut input } => {
@@ -848,6 +978,7 @@ impl App {
             Screen::Settings => self.key_settings(k),
             Screen::Ssh => self.key_ssh(k),
             Screen::Status => self.key_status(k),
+            Screen::Keys => self.key_keys(k),
         }
     }
 
@@ -1029,7 +1160,7 @@ impl App {
         let n = self.settings.len();
         let total = n + 3;
         let direct = self.setting("Key style") == "direct";
-        let skip = |app: &App, i: usize| direct && app.settings.get(i).is_some_and(|s| s.label == "Prefix key");
+        let on_shortcuts = direct && self.settings.get(self.settings_sel).is_some_and(|s| s.label == "Prefix key");
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 if self.settings_dirty {
@@ -1041,17 +1172,15 @@ impl App {
                 }
                 return self.leave_settings();
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.settings_sel = (self.settings_sel + total - 1) % total;
-                if skip(self, self.settings_sel) {
-                    self.settings_sel -= 1;
+            KeyCode::Up | KeyCode::Char('k') => self.settings_sel = (self.settings_sel + total - 1) % total,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.settings_sel = (self.settings_sel + 1) % total,
+            // Direct style: the prefix row opens the shortcut editor.
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Char('l') if on_shortcuts => {
+                if self.binds.is_empty() {
+                    self.load_binds();
                 }
-            }
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
-                self.settings_sel = (self.settings_sel + 1) % total;
-                if skip(self, self.settings_sel) {
-                    self.settings_sel += 1;
-                }
+                self.binds_sel = 0;
+                self.screen = Screen::Keys;
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') | KeyCode::Char(' ')
                 if self.settings_sel < n =>
@@ -1076,36 +1205,126 @@ impl App {
         None
     }
 
+    fn key_keys(&mut self, k: KeyEvent) -> Option<MenuResult> {
+        let n = self.binds.len().max(1);
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Settings,
+            KeyCode::Up | KeyCode::Char('k') => self.binds_sel = (self.binds_sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.binds_sel = (self.binds_sel + 1) % n,
+            KeyCode::Enter | KeyCode::Char(' ') => self.overlay = Overlay::Capture { idx: self.binds_sel },
+            KeyCode::Char('r') => {
+                if let Some((a, keys)) = self.binds.get(self.binds_sel).cloned() {
+                    let defaults: Vec<Combo> = DEFAULT_DIRECT
+                        .iter()
+                        .filter(|(_, b)| Action::parse(b) == Some(a))
+                        .map(|(k, _)| Combo::parse(k).unwrap())
+                        .collect();
+                    // Take the default keys back from whoever has them now.
+                    for (_, ks) in &mut self.binds {
+                        ks.retain(|k| !defaults.contains(k));
+                    }
+                    self.binds[self.binds_sel].1 = defaults;
+                    if keys != self.binds[self.binds_sel].1 {
+                        self.settings_dirty = true;
+                    }
+                    self.flash(format!("{} is back to default", a.describe()), false);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The key pressed while waiting for a new shortcut.
+    fn capture(&mut self, idx: usize, k: KeyEvent) {
+        match k.code {
+            KeyCode::Esc => return,
+            KeyCode::Backspace if k.modifiers.is_empty() => {
+                if let Some(b) = self.binds.get_mut(idx) {
+                    b.1.clear();
+                    let what = b.0.describe();
+                    self.settings_dirty = true;
+                    self.flash(format!("{what} has no shortcut now"), false);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let combo = Combo::from_event(&k);
+        let mods = combo.mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let plain = match combo.code {
+            KeyCode::Char(c) => c.is_ascii(),
+            KeyCode::Enter | KeyCode::Tab | KeyCode::Backspace | KeyCode::Esc => true,
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => true,
+            _ => false,
+        };
+        if plain && !mods {
+            self.flash(format!("{combo} is for typing — try Alt or Ctrl with it"), true);
+            self.overlay = Overlay::Capture { idx };
+            return;
+        }
+        if combo == Combo::parse("Ctrl+c").unwrap() {
+            self.flash("Ctrl+c stops programs — pick another key", true);
+            self.overlay = Overlay::Capture { idx };
+            return;
+        }
+        let mut moved = None;
+        for (i, (a, ks)) in self.binds.iter_mut().enumerate() {
+            if i != idx && ks.contains(&combo) {
+                ks.retain(|c| *c != combo);
+                moved = Some(a.describe());
+            }
+        }
+        if let Some(b) = self.binds.get_mut(idx) {
+            b.1 = vec![combo];
+            self.settings_dirty = true;
+            let what = b.0.describe();
+            match moved {
+                Some(from) => self.flash(format!("{combo} → {what} (taken from {from})"), false),
+                None => self.flash(format!("{combo} → {what}"), false),
+            }
+        }
+    }
+
     fn key_status(&mut self, k: KeyEvent) -> Option<MenuResult> {
-        let rows = self.status.modules.len() + 1;
+        let rows = self.status.modules.len() + STATUS_HEAD;
         let st = &mut self.status;
+        let module = st.sel.checked_sub(STATUS_HEAD);
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Settings,
             KeyCode::Up | KeyCode::Char('k') => st.sel = (st.sel + rows - 1) % rows,
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => st.sel = (st.sel + 1) % rows,
             KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') => {
                 let back = matches!(k.code, KeyCode::Left | KeyCode::Char('h'));
-                if st.sel == 0 {
-                    st.position = if back { (st.position + 2) % 3 } else { (st.position + 1) % 3 };
-                } else if let Some(side) = st.modules[st.sel - 1].1 {
-                    st.modules[st.sel - 1].1 = Some(side.next(back));
+                match module {
+                    None if st.sel == 0 => {
+                        st.position = if back { (st.position + 2) % 3 } else { (st.position + 1) % 3 }
+                    }
+                    None => st.deluxe = !st.deluxe,
+                    Some(m) => {
+                        if let Some(side) = st.modules[m].1 {
+                            st.modules[m].1 = Some(side.next(back));
+                        }
+                    }
                 }
                 self.settings_dirty = true;
             }
-            KeyCode::Enter if st.sel > 0 && st.modules[st.sel - 1].0 == "text" => {
+            KeyCode::Enter if module.is_some_and(|m| st.modules[m].0 == "text") => {
                 let input = TextInput::new(&st.text);
                 self.overlay = Overlay::StatusText { input };
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
-                if st.sel == 0 {
-                    st.position = (st.position + 1) % 3;
-                } else {
-                    let (m, side) = st.modules[st.sel - 1];
-                    st.modules[st.sel - 1].1 = match side {
-                        Some(_) => None,
-                        None if matches!(m, "logo" | "session" | "tabs") => Some(Side::Left),
-                        None => Some(Side::Right),
-                    };
+                match module {
+                    None if st.sel == 0 => st.position = (st.position + 1) % 3,
+                    None => st.deluxe = !st.deluxe,
+                    Some(m) => {
+                        let (name, side) = st.modules[m];
+                        st.modules[m].1 = match side {
+                            Some(_) => None,
+                            None if matches!(name, "logo" | "session" | "tabs") => Some(Side::Left),
+                            None => Some(Side::Right),
+                        };
+                    }
                 }
                 self.settings_dirty = true;
             }
@@ -1155,6 +1374,7 @@ impl App {
                 (Some(Hit::Session(i)), Screen::Manage) => self.list_sel = i,
                 (Some(Hit::Setting(i)), Screen::Settings) => self.settings_sel = i,
                 (Some(Hit::Status(i)), Screen::Status) => self.status.sel = i,
+                (Some(Hit::Bind(i)), Screen::Keys) => self.binds_sel = i,
                 _ => {}
             },
             MouseEventKind::Down(MouseButton::Left) => match hit {
@@ -1180,6 +1400,12 @@ impl App {
                 Some(Hit::Create) => {
                     self.form.field = 3;
                     return self.key(key(KeyCode::Enter));
+                }
+                Some(Hit::Bind(i)) => {
+                    if self.binds_sel == i {
+                        self.overlay = Overlay::Capture { idx: i };
+                    }
+                    self.binds_sel = i;
                 }
                 Some(Hit::Status(i)) => {
                     self.status.sel = i;

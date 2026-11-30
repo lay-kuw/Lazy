@@ -121,6 +121,8 @@ pub struct StatusBar {
     pub time_format: String,
     /// Shown by the `text` module.
     pub text: String,
+    /// simple | deluxe (colored capsules for every item)
+    pub style: String,
 }
 
 /// Every status bar module, in the order the settings screen lists them.
@@ -164,6 +166,7 @@ impl Default for StatusBar {
             right: vec!["mode".into(), "hints".into(), "host".into(), "time".into()],
             separator: String::new(),
             time_format: "%H:%M".into(),
+            style: "simple".into(),
             text: String::new(),
         }
     }
@@ -265,7 +268,8 @@ impl Config {
             ));
             theme::border("rounded").unwrap()
         });
-        let (logo, pane_icons) = theme::symbol(&self.ui.symbol).unwrap_or_else(|| {
+        let nerd = self.ui.icons == "nerd" || self.ui.icons == "nerdfont" || self.ui.icons == "nerd-fonts";
+        let (logo, pane_icons) = theme::symbol(&self.ui.symbol, nerd).unwrap_or_else(|| {
             let names: Vec<&str> = theme::SYMBOLS.iter().map(|t| t.0).collect();
             errors.push(format!(
                 "[ui] symbol = '{}'{} must be one of: {}",
@@ -273,12 +277,15 @@ impl Config {
                 suggest(&self.ui.symbol, &names),
                 names.join(", ")
             ));
-            theme::symbol("flower").unwrap()
+            theme::symbol("flower", nerd).unwrap()
         });
         if !["auto", "always", "never"].contains(&self.ui.truecolor.as_str()) {
             errors.push(format!("[ui] truecolor = '{}' must be auto, always or never", self.ui.truecolor));
         }
 
+        if !["simple", "deluxe"].contains(&self.status_bar.style.as_str()) {
+            errors.push(format!("[status_bar] style = '{}' must be simple or deluxe", self.status_bar.style));
+        }
         if !["top", "bottom"].contains(&self.status_bar.position.as_str()) {
             errors.push(format!("[status_bar] position = '{}' must be top or bottom", self.status_bar.position));
         }

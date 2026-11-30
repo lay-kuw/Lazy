@@ -138,6 +138,27 @@ impl Server {
         vec![span(format!(" {text} "), Style::new(fg, bg).bold())]
     }
 
+    fn deluxe(&self) -> bool {
+        self.cfg.status_bar.style == "deluxe"
+    }
+
+    /// The theme's n-th rainbow color.
+    pub(super) fn rainbow(&self, n: usize) -> Color {
+        let r = &self.res.theme.rainbow;
+        if r.is_empty() { self.res.theme.accent } else { r[n % r.len()] }
+    }
+
+    /// A deluxe status segment: a colored capsule (rounded with a Nerd Font).
+    fn segment(&self, text: &str, fg: Color, bg: Color) -> Vec<Span> {
+        let body = Style::new(fg, bg).bold();
+        if self.cfg.ui.icons == "nerd" {
+            let cap = Style::new(bg, self.res.theme.status_bg);
+            vec![span("\u{e0b6}", cap), span(text, body), span("\u{e0b4}", cap)]
+        } else {
+            vec![span(format!(" {text} "), body)]
+        }
+    }
+
     pub fn compose(&mut self) -> Frame {
         let mut f = Frame::new(self.cols, self.rows);
         let th = self.res.theme.clone();
@@ -197,6 +218,8 @@ impl Server {
                     };
                     let ts = if is_active {
                         Style::new(th.tab_active_fg, th.border_active).bold()
+                    } else if th.colorful {
+                        Style::fg(self.rainbow(n))
                     } else {
                         Style::fg(th.muted)
                     };
@@ -311,10 +334,19 @@ impl Server {
                     if t.activity && i != self.active_tab {
                         label.push_str(" •");
                     }
+                    // Colorful themes give each tab its own color.
+                    let color = if th.colorful { self.rainbow(i) } else { th.tab_active_bg };
                     let mut spans = if i == self.active_tab {
-                        self.pill(&label, th.tab_active_fg, th.tab_active_bg)
+                        if self.deluxe() {
+                            self.segment(&label, th.tab_active_fg, color)
+                        } else {
+                            self.pill(&label, th.tab_active_fg, color)
+                        }
+                    } else if self.deluxe() {
+                        self.segment(&label, if th.colorful { color } else { th.tab_inactive_fg }, th.border_inactive)
                     } else {
-                        vec![span(format!(" {label} "), Style::new(th.tab_inactive_fg, th.tab_inactive_bg))]
+                        let fg = if th.colorful { color } else { th.tab_inactive_fg };
+                        vec![span(format!(" {label} "), Style::new(fg, th.tab_inactive_bg))]
                     };
                     for s in &mut spans {
                         s.tab = Some(i);
@@ -465,7 +497,28 @@ impl Server {
     }
 
     fn modules(&self, names: &[String]) -> Vec<Vec<Span>> {
-        names.iter().map(|n| self.module(n)).filter(|m| !m.is_empty()).collect()
+        names
+            .iter()
+            .map(|n| {
+                let m = self.module(n);
+                if !self.deluxe() || m.is_empty() || matches!(n.as_str(), "tabs" | "hints" | "mode") {
+                    return m;
+                }
+                // Deluxe: every module becomes a capsule in its own color.
+                let mut text: String = m.iter().map(|s| s.text.as_str()).collect::<String>().trim().to_string();
+                if n == "logo" {
+                    text = format!("{text} lazy");
+                }
+                let idx = crate::config::STATUS_MODULES.iter().position(|x| x == n).unwrap_or(0);
+                let tab = m[0].tab;
+                let mut seg = self.segment(&text, self.res.theme.tab_active_fg, self.rainbow(idx));
+                for s in &mut seg {
+                    s.tab = tab;
+                }
+                seg
+            })
+            .filter(|m| !m.is_empty())
+            .collect()
     }
 
     fn join(&self, mods: Vec<Vec<Span>>) -> Vec<Span> {
@@ -475,7 +528,8 @@ impl Server {
         for (i, m) in mods.into_iter().enumerate() {
             if i > 0 {
                 if sep.is_empty() {
-                    out.push(span("  ", Style::new(th.status_fg, th.status_bg)));
+                    let gap = if self.deluxe() { " " } else { "  " };
+                    out.push(span(gap, Style::new(th.status_fg, th.status_bg)));
                 } else {
                     out.push(span(format!(" {sep} "), Style::new(th.muted, th.status_bg)));
                 }

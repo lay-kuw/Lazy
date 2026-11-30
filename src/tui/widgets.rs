@@ -338,16 +338,38 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     f.fill(r, Style::new(th.status_fg, th.status_bg));
     let plain = Style::new(th.status_fg, th.status_bg);
     let iconic = |i: &str, t: &str| if i.is_empty() { t.to_string() } else { format!("{i} {t}") };
+    let deluxe = cfg.status_bar.style == "deluxe";
+    let nerd = cfg.ui.icons == "nerd";
+    let rainbow = |n: usize| if th.rainbow.is_empty() { th.accent } else { th.rainbow[n % th.rainbow.len()] };
+    let seg = |text: &str, fg: crate::render::Color, bg: crate::render::Color| -> Vec<(String, Style)> {
+        if nerd {
+            let cap = Style::new(bg, th.status_bg);
+            vec![("\u{e0b6}".into(), cap), (text.to_string(), Style::new(fg, bg).bold()), ("\u{e0b4}".into(), cap)]
+        } else {
+            vec![(format!(" {text} "), Style::new(fg, bg).bold())]
+        }
+    };
     let sb = &cfg.status_bar;
     let on = |m: &str| sb.left.iter().chain(&sb.center).chain(&sb.right).any(|x| x == m);
     let sample = |m: &str| -> Vec<(String, Style)> {
         match m {
             "logo" if cfg.ui.logo => vec![(ic.logo.into(), Style::new(th.accent, th.status_bg).bold())],
             "session" => vec![(iconic(ic.session, "alice"), Style::new(th.accent2, th.status_bg).bold())],
-            "tabs" if cfg.general.tabs => vec![
-                (" 1 zsh ".into(), Style::new(th.tab_active_fg, th.tab_active_bg).bold()),
-                (" 2 vim ".into(), Style::new(th.tab_inactive_fg, th.tab_inactive_bg)),
-            ],
+            "tabs" if cfg.general.tabs => {
+                let c0 = if th.colorful { rainbow(0) } else { th.tab_active_bg };
+                let c1 = if th.colorful { rainbow(1) } else { th.tab_inactive_fg };
+                if deluxe {
+                    let mut v = seg("1 zsh", th.tab_active_fg, c0);
+                    v.push((" ".into(), plain));
+                    v.extend(seg("2 vim", c1, th.border_inactive));
+                    v
+                } else {
+                    vec![
+                        (" 1 zsh ".into(), Style::new(th.tab_active_fg, c0).bold()),
+                        (" 2 vim ".into(), Style::new(c1, th.tab_inactive_bg)),
+                    ]
+                }
+            }
             "hints" => {
                 let h = if cfg.keys.style == "direct" {
                     "Alt+? help".to_string()
@@ -392,9 +414,21 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     };
     let side = |list: &[String]| -> Vec<(String, Style)> {
         let mut out = Vec::new();
-        for m in list.iter().map(|m| sample(m)).filter(|v| !v.is_empty()) {
+        for name in list {
+            let mut m = sample(name);
+            if m.is_empty() {
+                continue;
+            }
+            if deluxe && !matches!(name.as_str(), "tabs" | "hints" | "mode") {
+                let mut text: String = m.iter().map(|(t, _)| t.as_str()).collect::<String>().trim().to_string();
+                if name == "logo" {
+                    text = format!("{text} lazy");
+                }
+                let idx = crate::config::STATUS_MODULES.iter().position(|x| x == name).unwrap_or(0);
+                m = seg(&text, th.tab_active_fg, rainbow(idx));
+            }
             if !out.is_empty() {
-                out.push(("  ".to_string(), plain));
+                out.push((if deluxe { " " } else { "  " }.to_string(), plain));
             }
             out.extend(m);
         }
@@ -444,6 +478,21 @@ pub fn confirm(f: &mut Frame, res: &Resolved, message: &str) -> (Rect, Rect) {
     let x = f.text(x1, y, " n ", Style::new(th.selected_fg, th.accent3).bold(), r.right());
     let x = f.text(x + 1, y, "no", Style::new(th.menu_fg, th.menu_bg), r.right());
     (yes, Rect::new(x1, y, x - x1, 1))
+}
+
+/// A small centered box with a few lines of text.
+pub fn message_box(f: &mut Frame, res: &Resolved, title: &str, lines: &[&str]) {
+    let th = &res.theme;
+    let w = (lines.iter().map(|l| str_width(l)).max().unwrap_or(10) + 6).clamp(30, f.w.saturating_sub(4));
+    let h = lines.len() as u16 + 4;
+    let r = Rect::new(0, 0, f.w, f.h.saturating_sub(1)).centered(w, h);
+    f.fill(r, Style::new(th.menu_fg, th.menu_bg));
+    f.draw_box(r, &res.border, Style::new(th.accent, th.menu_bg));
+    f.text(r.x + 2, r.y, &format!(" {title} "), Style::new(th.accent, th.menu_bg).bold(), r.right());
+    for (i, l) in lines.iter().enumerate() {
+        let st = if i == 0 { Style::new(th.menu_fg, th.menu_bg).bold() } else { Style::new(th.muted, th.menu_bg) };
+        f.text(r.x + 3, r.y + 2 + i as u16, l, st, r.right() - 1);
+    }
 }
 
 pub fn prompt(f: &mut Frame, res: &Resolved, title: &str, input: &TextInput, error: Option<&str>) {
