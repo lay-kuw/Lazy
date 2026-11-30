@@ -102,11 +102,21 @@ sha256() {
 TMP=$(mktemp -d 2>/dev/null || mktemp -d -t lazy)
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
+find_cargo() {
+    if command -v cargo >/dev/null 2>&1; then
+        command -v cargo
+    elif [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" ]; then
+        echo "${CARGO_HOME:-$HOME/.cargo}/bin/cargo"
+    else
+        return 1
+    fi
+}
+
 build_from_source() {
-    command -v cargo >/dev/null 2>&1 || die "cargo not found — install a prebuilt release instead (no Rust needed)"
+    CARGO=$(find_cargo) || die "cargo not found — install a prebuilt release instead (no Rust needed)"
     [ -f "$SCRIPT_DIR/Cargo.toml" ] || die "--from-source must be run from a lazy checkout"
     info "building from source with cargo (this takes a minute)…"
-    (cd "$SCRIPT_DIR" && cargo build --release --locked 2>/dev/null || cargo build --release) || die "build failed"
+    (cd "$SCRIPT_DIR" && "$CARGO" build --release --locked) || die "build failed"
     cp "$SCRIPT_DIR/target/release/$BIN" "$TMP/$BIN"
 }
 
@@ -118,7 +128,7 @@ download() {
     fi
     asset="lazy-$TARGET.tar.gz"
     info "downloading $asset ($VERSION)…"
-    fetch "$base/$asset" "$TMP/$asset" || return 1
+    fetch "$base/$asset" "$TMP/$asset" 2>/dev/null || return 1
     fetch "$base/SHA256SUMS" "$TMP/SHA256SUMS" || die "could not download SHA256SUMS; refusing to install an unverified binary"
 
     expected=$(grep " \*\{0,1\}$asset\$" "$TMP/SHA256SUMS" | cut -d' ' -f1 | head -n 1)
@@ -134,10 +144,11 @@ if [ "$FROM_SOURCE" = 1 ]; then
     build_from_source
 elif ! download; then
     warn "no prebuilt binary found for $TARGET ($VERSION)"
-    if command -v cargo >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/Cargo.toml" ] && ask "build it from source with cargo instead?"; then
+    if find_cargo >/dev/null && [ -f "$SCRIPT_DIR/Cargo.toml" ]; then
+        info "Rust is available, so building it from this checkout instead"
         build_from_source
     else
-        die "nothing to install. Check https://github.com/$REPO/releases, or run with --from-source if you have Rust."
+        die "nothing to install yet. Check https://github.com/$REPO/releases (building from source needs Rust: https://rustup.rs)"
     fi
 fi
 

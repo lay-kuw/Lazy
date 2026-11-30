@@ -46,7 +46,8 @@ The installer:
 4. installs it to `~/.local/bin/lazy` without sudo
 
 It only changes your shell config if you say yes, for example to add
-`~/.local/bin` to your `PATH`.
+`~/.local/bin` to your `PATH`. If no prebuilt binary exists yet but Rust is
+installed, it builds lazy from the checkout instead.
 
 | Option | Meaning |
 |---|---|
@@ -222,3 +223,7 @@ cargo test
 
 Release binaries are built by GitHub Actions when a `v*` tag is pushed. The
 Linux builds are static (musl).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
