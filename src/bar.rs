@@ -1,5 +1,5 @@
-//! The deluxe status bar: a filled bar of colored segments, either as
-//! square blocks or joined by rounded caps (Nerd Font).
+//! The deluxe status bar: a filled bar of colored segments joined by
+//! pointed powerline arrows (Nerd Font) or as flush blocks (otherwise).
 //! Shared by the session server and the settings preview.
 
 use crate::render::{Color, Frame, Rect, Style, str_width};
@@ -31,8 +31,9 @@ impl Seg {
     }
 }
 
-const RIGHT_CAP: &str = "\u{e0b4}";
-const LEFT_CAP: &str = "\u{e0b6}";
+/// Powerline arrows: ▶ after left segments, ◀ before right ones.
+const RIGHT_CAP: &str = "\u{e0b0}";
+const LEFT_CAP: &str = "\u{e0b2}";
 
 fn style(s: &Seg) -> Style {
     let st = Style::new(s.fg, s.bg);
@@ -152,6 +153,6 @@ mod tests {
         let mut f = Frame::new(40, 1);
         let hits = draw(&mut f, Rect::new(0, 0, 40, 1), bar, true, &[segs[0].clone().tag(Some(3))], &[], &segs);
         assert_eq!(hits, vec![(0, 3, 3)]);
-        assert_eq!(f.get(3, 0).ch, '\u{e0b4}');
+        assert_eq!(f.get(3, 0).ch, '\u{e0b0}');
     }
 }

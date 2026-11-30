@@ -652,7 +652,15 @@ impl Server {
         let left = segs(&sb.left);
         let center = segs(&sb.center);
         let right = segs(&sb.right);
-        self.tab_hits = crate::bar::draw(f, Rect::new(0, row, self.cols, 1), bar, false, &left, &center, &right);
+        self.tab_hits = crate::bar::draw(
+            f,
+            Rect::new(0, row, self.cols, 1),
+            bar,
+            self.cfg.ui.icons == "nerd",
+            &left,
+            &center,
+            &right,
+        );
     }
 
     fn draw_status(&mut self, f: &mut Frame, row: u16) {

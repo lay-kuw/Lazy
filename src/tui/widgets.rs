@@ -469,7 +469,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
             out
         };
         let (l, c, rr) = (segs(&sb.left), segs(&sb.center), segs(&sb.right));
-        crate::bar::draw(f, r, bar, false, &l, &c, &rr);
+        crate::bar::draw(f, r, bar, nerd, &l, &c, &rr);
         return;
     }
     let width = |v: &[(String, Style)]| v.iter().map(|(t, _)| str_width(t)).sum::<u16>();
