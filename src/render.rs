@@ -155,6 +155,18 @@ pub fn truncate(s: &str, max: u16) -> String {
     out
 }
 
+/// Blend two colors: `t` = 0 gives `a`, 1 gives `b` (only for RGB colors;
+/// otherwise `a` is returned unchanged).
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
+    match (a, b) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let m = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * t).round() as u8;
+            Color::Rgb(m(r1, r2), m(g1, g2), m(b1, b2))
+        }
+        _ => a,
+    }
+}
+
 /// Word wrap to a column width.
 pub fn wrap(text: &str, width: u16) -> Vec<String> {
     let mut lines = Vec::new();

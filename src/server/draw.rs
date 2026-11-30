@@ -350,14 +350,10 @@ impl Server {
         let total = hist + rows;
         let thumb = (rows * rows / total).clamp(1, rows);
         let top = (hist - off.min(hist)) * (rows - thumb) / hist;
-        let knob = top + thumb / 2;
         for i in 0..rows {
             let y = y0 + i as u16;
             let color = if th.colorful { self.gradient(x, y) } else { th.accent };
-            if i == knob {
-                let icon = if ascii { "#" } else { self.res.icons.logo };
-                f.text(x, y, icon, Style::fg(color).bold(), x + 1);
-            } else if i >= top && i < top + thumb {
+            if i >= top && i < top + thumb {
                 f.put(x, y, if ascii { '|' } else { '┃' }, Style::fg(color));
             } else {
                 f.put(x, y, if ascii { ':' } else { '┊' }, Style::fg(th.muted));
@@ -604,8 +600,8 @@ impl Server {
     fn draw_status_deluxe(&mut self, f: &mut Frame, row: u16) {
         use crate::bar::Seg;
         let th = self.res.theme.clone();
-        let bar = th.bg;
-        let nerd = self.cfg.ui.icons == "nerd";
+        // The whole row tinted with the theme; square segments on top.
+        let bar = crate::render::mix(th.bg, th.accent, 0.22);
         let mut k = 0usize;
         let mut segs = |names: &[String]| -> Vec<Seg> {
             let mut out = Vec::new();
@@ -639,7 +635,7 @@ impl Server {
                         let mut text: String = m.iter().map(|s| s.text.as_str()).collect::<String>().trim().to_string();
                         let tag = m[0].tab;
                         if other == "hints" {
-                            out.push(Seg::plain(text, th.muted, bar).tag(tag));
+                            out.push(Seg::plain(text, th.status_fg, bar).tag(tag));
                             continue;
                         }
                         if other == "logo" {
@@ -656,7 +652,7 @@ impl Server {
         let left = segs(&sb.left);
         let center = segs(&sb.center);
         let right = segs(&sb.right);
-        self.tab_hits = crate::bar::draw(f, Rect::new(0, row, self.cols, 1), bar, nerd, &left, &center, &right);
+        self.tab_hits = crate::bar::draw(f, Rect::new(0, row, self.cols, 1), bar, false, &left, &center, &right);
     }
 
     fn draw_status(&mut self, f: &mut Frame, row: u16) {

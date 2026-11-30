@@ -1,5 +1,5 @@
-//! The deluxe status bar: a filled bar of colored segments joined by
-//! rounded transitions (Nerd Font) or flush blocks (everything else).
+//! The deluxe status bar: a filled bar of colored segments, either as
+//! square blocks or joined by rounded caps (Nerd Font).
 //! Shared by the session server and the settings preview.
 
 use crate::render::{Color, Frame, Rect, Style, str_width};

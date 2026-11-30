@@ -436,7 +436,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     };
     if sb.style == "deluxe" {
         use crate::bar::Seg;
-        let bar = th.bg;
+        let bar = crate::render::mix(th.bg, th.accent, 0.22);
         let mut k = 0usize;
         let mut segs = |list: &[String]| -> Vec<Seg> {
             let mut out = Vec::new();
@@ -450,7 +450,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
                     }
                     "hints" => {
                         let t: String = sample(name).into_iter().map(|(t, _)| t).collect();
-                        out.push(Seg::plain(t, th.muted, bar));
+                        out.push(Seg::plain(t, th.status_fg, bar));
                     }
                     other => {
                         let v = sample(other);
@@ -469,7 +469,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
             out
         };
         let (l, c, rr) = (segs(&sb.left), segs(&sb.center), segs(&sb.right));
-        crate::bar::draw(f, r, bar, nerd, &l, &c, &rr);
+        crate::bar::draw(f, r, bar, false, &l, &c, &rr);
         return;
     }
     let width = |v: &[(String, Style)]| v.iter().map(|(t, _)| str_width(t)).sum::<u16>();
