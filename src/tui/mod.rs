@@ -567,11 +567,6 @@ impl App {
             return Some(MenuResult::Exit);
         }
         self.message = None;
-        // Menu keys work even with a Japanese input method on; text fields
-        // keep what was typed.
-        let typing = matches!(self.overlay, Overlay::Rename { .. })
-            || (matches!(self.overlay, Overlay::None) && self.screen == Screen::New && self.form.field < 2);
-        let k = if typing { k } else { crate::keys::halfwidth_key(k) };
         match std::mem::replace(&mut self.overlay, Overlay::None) {
             Overlay::None => {}
             Overlay::Confirm { message, action } => {

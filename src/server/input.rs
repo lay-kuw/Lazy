@@ -101,8 +101,6 @@ fn send_key_to_pane(srv: &mut Server, k: &KeyEvent) {
 }
 
 fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
-    // Keys for lazy itself work even with a Japanese input method on.
-    let k = if matches!(srv.mode, Mode::Normal | Mode::Prompt(_)) { k } else { keys::halfwidth_key(k) };
     let combo = Combo::from_event(&k);
     let mode = std::mem::replace(&mut srv.mode, Mode::Normal);
     srv.dirty = true;

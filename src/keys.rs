@@ -13,35 +13,10 @@ pub struct Combo {
 
 const MODS: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT).union(KeyModifiers::SHIFT);
 
-/// Map full-width (IME) characters to the half-width keys they came from,
-/// so lazy's own keys work while a Japanese input method is on.
-pub fn halfwidth(c: char) -> char {
-    match c {
-        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-        '\u{3000}' => ' ',
-        'ー' => '-',
-        '、' => ',',
-        '。' => '.',
-        '「' => '[',
-        '」' => ']',
-        '・' => '/',
-        '￥' => '\\',
-        _ => c,
-    }
-}
-
-/// The same key event with full-width characters folded to half-width.
-pub fn halfwidth_key(mut ev: KeyEvent) -> KeyEvent {
-    if let KeyCode::Char(c) = ev.code {
-        ev.code = KeyCode::Char(halfwidth(c));
-    }
-    ev
-}
-
 impl Combo {
     pub fn from_event(ev: &KeyEvent) -> Combo {
         let mut mods = ev.modifiers & MODS;
-        let mut code = halfwidth_key(*ev).code;
+        let mut code = ev.code;
         if let KeyCode::Char(c) = code {
             // The character already carries shift ('A', '|', '?').
             mods.remove(KeyModifiers::SHIFT);
@@ -633,17 +608,6 @@ mod tests {
         assert_eq!(Combo::from_event(&ev), Combo::parse("Alt+?").unwrap());
         let ev = key(KeyCode::Char('A'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
         assert_eq!(Combo::from_event(&ev), Combo::parse("Ctrl+a").unwrap());
-    }
-
-    #[test]
-    fn fullwidth_keys_fold() {
-        assert_eq!(halfwidth('ｘ'), 'x');
-        assert_eq!(halfwidth('｜'), '|');
-        assert_eq!(halfwidth('ー'), '-');
-        assert_eq!(halfwidth('？'), '?');
-        assert_eq!(halfwidth('あ'), 'あ');
-        let ev = key(KeyCode::Char('ｔ'), KeyModifiers::NONE);
-        assert_eq!(Combo::from_event(&ev), Combo::parse("t").unwrap());
     }
 
     #[test]
