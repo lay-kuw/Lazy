@@ -167,6 +167,39 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
+impl Frame {
+    /// Fade everything in `r` towards `toward` (`t` = 0 unchanged, 1 gone).
+    /// Colors without RGB values are dimmed with the DIM attribute instead.
+    pub fn fade(&mut self, r: Rect, toward: Color, t: f32) {
+        for y in r.y..r.bottom().min(self.h) {
+            for x in r.x..r.right().min(self.w) {
+                if let Some(c) = self.get_mut(x, y) {
+                    match c.style.fg {
+                        Color::Rgb(..) if matches!(toward, Color::Rgb(..)) => c.style.fg = mix(c.style.fg, toward, t),
+                        _ => c.style.attrs |= attr::DIM,
+                    }
+                    if matches!(c.style.bg, Color::Rgb(..)) {
+                        c.style.bg = mix(c.style.bg, toward, t);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A soft drop shadow one cell to the right of and below `r`.
+    pub fn shadow(&mut self, r: Rect, color: Color) {
+        let (right, bottom) = (r.right(), r.bottom());
+        let mut cells: Vec<(u16, u16)> = (r.y + 1..=bottom).map(|y| (right, y)).collect();
+        cells.extend((r.x + 1..right).map(|x| (x, bottom)));
+        for (x, y) in cells {
+            if let Some(c) = self.get_mut(x, y) {
+                c.style.bg = color;
+                c.style.attrs |= attr::DIM;
+            }
+        }
+    }
+}
+
 /// Word wrap to a column width.
 pub fn wrap(text: &str, width: u16) -> Vec<String> {
     let mut lines = Vec::new();

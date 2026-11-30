@@ -233,6 +233,8 @@ impl Server {
             let c = draw_pane(&mut f, p, inner, *id == active && !popup_open);
             if *id == active {
                 cursor = c;
+            } else if self.cfg.ui.dim_inactive && rects.len() > 1 {
+                f.fade(inner, self.fade_target(), 0.45);
             }
         }
 
@@ -314,6 +316,15 @@ impl Server {
         }
 
         f.cursor = cursor;
+        // Popups float above a dimmed screen.
+        let floating = match &self.mode {
+            Mode::Prefix { .. } => self.cfg.ui.hints_popup,
+            Mode::Help { .. } | Mode::Prompt(_) | Mode::Confirm(_) | Mode::Picker(_) | Mode::PickTab { .. } => true,
+            _ => false,
+        };
+        if floating {
+            f.fade(f.area(), self.fade_target(), 0.55);
+        }
         match self.mode.clone() {
             Mode::Prefix { sel } if self.cfg.ui.hints_popup => self.draw_prefix_popup(&mut f, sel),
             Mode::PickTab { sel } => self.draw_tab_picker(&mut f, sel),
@@ -432,7 +443,7 @@ impl Server {
                     Mode::PickPane { .. } => "←↓↑→ choose pane · ⏎ focus · esc cancel".to_string(),
                     Mode::PickTab { .. } => "↑↓ choose tab · ⏎ switch · esc cancel".to_string(),
                     Mode::Resize => "←↓↑→ resize · = equalize · esc done".to_string(),
-                    Mode::Scroll => "↑↓ move · v select · y copy · q quit".to_string(),
+                    Mode::Scroll => "↑↓ move · / search · v select · y copy · q quit".to_string(),
                     Mode::Normal => {
                         let scrolled = self.active_pane().is_some_and(|p| p.term.grid().display_offset() > 0);
                         if scrolled {
@@ -730,9 +741,15 @@ impl Server {
     // ───────────────────────────── popups ─────────────────────────────
 
     /// Box with a title; returns the inner area (1 cell padding left/right).
+    /// What dimmed content fades towards: the theme's background, darkened.
+    fn fade_target(&self) -> Color {
+        crate::render::mix(self.res.theme.bg, Color::Rgb(0, 0, 0), 0.35)
+    }
+
     fn popup(&self, f: &mut Frame, r: Rect, title: &str) -> Rect {
         let th = &self.res.theme;
         let bg = Style::new(th.menu_fg, th.menu_bg);
+        f.shadow(r, crate::render::mix(th.bg, Color::Rgb(0, 0, 0), 0.6));
         f.fill(r, bg);
         f.draw_box(r, &self.res.border, Style::new(th.accent, th.menu_bg));
         if !title.is_empty() {
@@ -930,6 +947,8 @@ impl Server {
             ("↑↓ / j k", "move"),
             ("PgUp PgDn", "page"),
             ("g / G", "top / bottom"),
+            ("/ ?", "search up / down"),
+            ("n / N", "next / previous match"),
             ("v / V", "select / select lines"),
             ("y / Enter", "copy & leave"),
             ("q / Esc", "leave"),

@@ -53,6 +53,8 @@ border = "rounded"
 pane_frames = true
 # Frame a pane even when it's the only one in its tab.
 single_pane_frame = false
+# Fade the panes you're not in, so the focused one stands out.
+dim_inactive = false
 # Show the ✿ logo in the status bar and menus.
 logo = true
 # auto | always | never — 24-bit colors. "auto" checks $COLORTERM.

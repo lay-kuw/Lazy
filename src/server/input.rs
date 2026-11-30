@@ -275,6 +275,8 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
             scroll_key(srv, client, &k);
         }
         Mode::Prompt(mut p) => match k.code {
+            // Leaving a search box goes back to scrolling.
+            KeyCode::Esc if matches!(p.kind, PromptKind::Search { .. }) => srv.mode = Mode::Scroll,
             KeyCode::Esc => {}
             KeyCode::Enter => {
                 if let Err(e) = srv.submit_prompt(client, &p) {
@@ -383,6 +385,29 @@ fn edit_prompt(p: &mut Prompt, k: &KeyEvent) {
 
 fn scroll_key(srv: &mut Server, client: ClientId, k: &KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    match k.code {
+        KeyCode::Char(c @ ('/' | '?')) => {
+            let up = c == '/';
+            srv.mode = Mode::Prompt(Prompt {
+                kind: PromptKind::Search { up },
+                title: if up { "Search ↑".into() } else { "Search ↓".into() },
+                input: String::new(),
+                cursor: 0,
+                error: None,
+            });
+            srv.dirty = true;
+            return;
+        }
+        KeyCode::Char(c @ ('n' | 'N')) => {
+            if srv.search.is_none() {
+                srv.toast("search first with /");
+            } else if !srv.search_step(c == 'N') {
+                srv.toast("no more matches");
+            }
+            return;
+        }
+        _ => {}
+    }
     let Some(p) = srv.active_pane_mut() else { return };
     let rows = p.term.screen_lines() as i32;
     let t = &mut p.term;

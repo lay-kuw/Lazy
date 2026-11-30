@@ -78,6 +78,8 @@ pub struct Ui {
     pub pane_frames: bool,
     /// Frame a pane even when it is alone in its tab.
     pub single_pane_frame: bool,
+    /// Fade the panes you're not in, so the focused one stands out.
+    pub dim_inactive: bool,
     pub logo: bool,
     /// auto | always | never
     pub truecolor: String,
@@ -98,6 +100,7 @@ impl Default for Ui {
             border: "rounded".into(),
             pane_frames: true,
             single_pane_frame: false,
+            dim_inactive: false,
             logo: true,
             truecolor: "auto".into(),
             hints_popup: true,

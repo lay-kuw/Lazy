@@ -1,48 +1,54 @@
-# ✿ lazy
+<h1 align="center">✿ lazy ✿</h1>
 
-**Minimal. Lightweight. Intuitive. Kawaii.**
+<p align="center">
+  A teeny-tiny, kawaii terminal multiplexer that keeps your shells cozy ₍ᐢ. .ᐢ₎♡<br>
+  Minimal · Lightweight · Intuitive · Kawaii — one static binary, about 3 MB.
+</p>
 
-lazy is a small terminal multiplexer written in Rust. It keeps your shells
-running when you disconnect, splits your terminal into tabs and panes, and
-shows you which keys you can press, so you don't need a cheat sheet.
+<p align="center">
+  <a href="#-install"><img src="https://img.shields.io/badge/Linux-x86__64%20%7C%20ARM64-f5c2e7?logo=linux&logoColor=white" alt="Linux x86_64 | ARM64"></a>
+  <a href="#-install"><img src="https://img.shields.io/badge/macOS-Intel%20%7C%20Apple%20Silicon-cba6f7?logo=apple&logoColor=white" alt="macOS Intel | Apple Silicon"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-stable-f38ba8?logo=rust&logoColor=white" alt="Rust stable"></a>
+  <a href="#-how-it-works"><img src="https://img.shields.io/badge/runtime%20deps-none-b4befe" alt="No runtime dependencies"></a>
+  <a href="#-install"><img src="https://img.shields.io/badge/size-~3MB-89dceb" alt="Size ~3MB"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-a6e3a1" alt="MIT License"></a>
+</p>
 
-```
-╭─ 1 zsh · ~/project ─────────────────────╮╭─ 2 vim · main.rs ────────────────────╮
-│ ~/project ❯ cargo test                  ││ fn main() {                          │
-│ test result: ok. 35 passed              ││     println!("hi ✿");                │
-│                                         ││ }                                    │
-╰─────────────────────────────────────────╯╰──────────────────────────────────────╯
- ✿  ❀ work   1 zsh   2 logs                              Ctrl+a menu  ⌂ dev  ◷ 12:34
-```
+<p align="center">｡･:*:･ﾟ★ your shells keep running while you're away ★ﾟ･:*:･｡</p>
 
-- **A menu that guides you.** Run `lazy` to get a menu where you can create,
-  attach, rename and end sessions with the arrow keys.
-- **A layout picker.** Choose Single, Vertical, Horizontal or Main + Stack
-  from small previews when you create a session.
-- **Keys on screen.** Press `Ctrl+a` and a small popup lists every key you can
-  press next. If you'd rather not use a prefix, switch to direct shortcuts
-  (`Alt+t`, `Alt+←`, …).
-- **Made for SSH.** Sessions live in a background server, so they survive
-  detaching and dropped connections. You can opt in to showing the menu when
-  you log in over SSH.
-- **A pastel look by default.** Twelve themes: four soft single-color ones
-  (sakura, lavender, sky, gray) and colorful ones (candy, rainbow, sunset,
-  aurora, cafe, tokyo-night, tokyo-neon, cyber-city) that give each tab and
-  pane its own color. Pick a symbol for the logo and the pane icons (flower,
-  heart, star, sparkle, music, moon, diamond, shape); with `icons = "nerd"`
-  they become Nerd Font icons. The status bar comes in three styles: simple,
-  badges (a capsule per item), and deluxe (a filled bar of joined, colored
-  segments). Colorful themes paint pane frames with a gradient.
+<p align="center">
+  <img src="assets/screenshot.png" width="820" alt="lazy with the candy theme: a main pane with git log, htop and a file list on the right, gradient pane frames and the deluxe status bar">
+</p>
 
-> **Nerd Font icons** are drawn by the terminal on the machine you type on, so
-> the font only needs to be installed there (for example on your Mac), not on
-> the server. If you don't want to switch your main font, install *Symbols Nerd
-> Font* and add it as a fallback or non-ASCII font in your terminal. Ghostty and
-> WezTerm already include the symbols. Then set `ui.icons = "nerd"`.
-- **One small static binary** (about 1.6 MB on Linux). It needs no runtime, no
-  tmux and no Rust toolchain.
+---
 
-## Install
+## 🌸 Contents
+
+- [Features](#-features)
+- [Install](#-install)
+- [How to use](#-how-to-use)
+- [Inside a session](#-inside-a-session)
+- [SSH autostart](#-ssh-autostart)
+- [Configuration](#-configuration)
+- [How it works](#-how-it-works)
+- [Development](#-development)
+- [License](#-license)
+
+## ✨ Features
+
+- **🎀 A menu that guides you**: just type `lazy`. Create, attach, rename and end sessions with the arrow keys (or the mouse). The bottom line always shows the keys that work right now
+- **🪄 Keys on screen**: press `Ctrl+a` and a little popup lists what you can do. Pick with the arrows and `Enter`, or press the key. Prefer no prefix? Switch to direct shortcuts like `Alt+t` and make your own
+- **◫ Panes & tabs**: split side by side or stacked, pick from Single / Vertical / Horizontal / Main + Stack previews, resize by dragging borders, zoom, move between panes and tabs with a picker. Tabs can be turned off if you only want panes
+- **🧳 Made for SSH**: sessions live in a background server, so they survive detaching and dropped connections. Opt in, and the menu greets you every time you log in
+- **🍬 Twelve themes**: soft single-color sakura, lavender, sky and gray, plus colorful candy, rainbow, sunset, aurora, cafe, tokyo-night, tokyo-neon and cyber-city, which paint every pane frame with a gradient
+- **♡ Your own symbol**: flower ✿, heart ♥, star ★, sparkle ✦, music ♪, moon ☾, diamond ◆ or shape ● becomes the logo and the pane icons. With a Nerd Font they turn into cute icons
+- **🌈 Three status bars**: simple, badges, or deluxe (a filled powerline bar). Tick the items you like: directory, git branch, running program, CPU, memory, battery, time and more
+- **🔍 Scroll, search & copy**: scroll back with the wheel or `Ctrl+a [`, search with `/`, select with the mouse or `v`, copy with `y` (OSC 52, works over SSH)
+- **🫧 Floating popups**: menus float over a softly dimmed screen with a little shadow, and inactive panes can fade a bit so you always know where you are
+- **🇯🇵 Japanese friendly**: full-width characters, combining marks and emoji line up properly
+- **⚡ Light**: one small static binary, no tmux, no runtime, no Rust needed to install
+
+## 🎀 Install
 
 ```sh
 git clone https://github.com/lay-kuw/Lazy.git lazy
@@ -50,189 +56,124 @@ cd lazy
 ./install.sh
 ```
 
-The installer:
-
-1. detects your OS and CPU (Linux / macOS, x86_64 / ARM64)
-2. downloads the matching prebuilt binary from GitHub Releases
-3. checks its SHA-256 checksum
-4. installs it to `~/.local/bin/lazy` without sudo
-
-It only changes your shell config if you say yes, for example to add
-`~/.local/bin` to your `PATH`. If no prebuilt binary exists yet but Rust is
-installed, it builds lazy from the checkout instead.
+The installer finds your OS and CPU, downloads the matching prebuilt binary, checks its SHA-256 checksum and puts it in `~/.local/bin/lazy`. No sudo needed ٩(ˊᗜˋ*)و
+It only touches your shell config if you say yes (for example to add `~/.local/bin` to your `PATH`). If there's no prebuilt binary yet but Rust is installed, it builds from the checkout instead.
 
 | Option | Meaning |
 |---|---|
 | `--prefix DIR` | install somewhere else |
 | `--version 0.1.0` / `--latest` | pick a release |
-| `--from-source` | build with `cargo` instead (for development) |
+| `--from-source` | build with `cargo` |
 | `--yes` | don't ask questions |
 
-To uninstall, run `./uninstall.sh`. It removes the binary and asks before
-removing your config or the autostart snippet.
+To uninstall, run `./uninstall.sh`. It removes the binary and asks before removing your config or the autostart snippet.
 
-## Use
+## 🍓 How to use
+
+<p align="center">
+  <img src="assets/menu.png" width="560" alt="The lazy startup menu: Create, Attach, Settings and Exit, with the list of sessions below">
+</p>
 
 ```sh
-lazy                 # open the startup menu
+lazy                 # the startup menu
 lazy work            # attach to "work", creating it if needed
 lazy new dev -l main-stack -c ~/src/dev
 lazy ls              # list sessions
 lazy rename dev api
 lazy kill api        # end a session (--all for every session)
-lazy config          # settings screen (theme, icons, keys, layout, SSH)
+lazy config          # settings: theme, symbol, status bar, shortcuts, SSH autostart
 lazy --help
 ```
 
-### The startup menu
+Things that can't be undone, like ending a session, always ask first.
 
-```
-╭────────────────────────────────────────────────────────╮
-│                     ✿  l a z y  ✿                      │
-│       Minimal · Lightweight · Intuitive · Kawaii       │
-│                                                        │
-│     ✚  Create new session                          n   │
-│   ▸ ⇢  Attach / manage sessions  (2)               a   │
-│     ⚙  Settings                                    s   │
-│     ⏻  Exit                                        q   │
-│                                                        │
-│  Sessions ──────────────────────────────────────────   │
-│     ● work                attached  2026-11-30 09:12   │
-│     ○ server              detached  2026-11-29 22:40   │
-╰────────────────────────────────────────────────────────╯
-  ↑↓ move   ⏎ select   n new   a attach   s settings   q quit
-```
+## 🧁 Inside a session
 
-The bottom line always lists the keys that work on the current screen.
-Destructive actions, such as ending a session, ask for confirmation first.
-
-### Inside a session
-
-Press the **prefix** (`Ctrl+a`) and a popup lists what you can do. Either
-pick an entry with the arrow keys and press `Enter`, or press its key:
+Press the **prefix** (`Ctrl+a`) and a popup shows what you can do:
 
 | Key | Action | Key | Action |
 |---|---|---|---|
-| `\|` | split → | `t` | new tab |
-| `-` | split ↓ | `n` / `p` | next / previous tab |
-| `x` | close pane | `1`–`9` | go to tab |
-| `hjkl` | move focus | `,` | rename tab |
-| `o` | move pane (choose with ←↓↑→, ⏎) | `Tab` | move tab (choose, ⏎) |
-| `w` | close tab | | |
-| `z` | zoom / restore | `[` | scroll & copy mode |
-| `r` | resize mode | `s` | switch session |
-| `d` | detach | `$` | rename session |
-| `?` | all keys | `q` | end session |
+| `d` | detach | `t` | new tab |
+| `\|` / `-` | split → / ↓ | `Tab` | move tab (pick, ⏎) |
+| `x` | close pane | `n` / `p` / `1`–`9` | next / previous / go to tab |
+| `o` | move pane (pick, ⏎) | `,` / `w` | rename / close tab |
+| `hjkl` | move focus | `s` | switch session |
+| `z` | zoom / restore | `$` | rename session |
+| `r` | resize mode | `q` | end session |
+| `[` | scroll & copy mode | `?` | all keys |
 
-`Ctrl+a Ctrl+a` sends a literal `Ctrl+a`.
+`Ctrl+a Ctrl+a` sends a real `Ctrl+a`.
 
-With `keys.style = "direct"`, these work without a prefix: `Alt+n` (new pane),
-`Alt+|` / `Alt+-` (split), `Alt+←↓↑→` (focus), `Alt+Shift+←↓↑→` (resize),
-`Alt+o` (move pane), `Alt+g` (move tab), `Alt+z`, `Alt+t`, `Alt+,` / `Alt+.` (tabs), `Alt+1..9`, `Alt+u` (scroll),
-`Alt+s`, `Alt+d`, and `Alt+?`.
+**Direct style** (`keys.style = "direct"`): no prefix at all — `Alt+n` new pane, `Alt+|` / `Alt+-` split, `Alt+←↓↑→` focus, `Alt+Shift+←↓↑→` resize, `Alt+o` move pane, `Alt+t` new tab, `Alt+1..9`, `Alt+u` scroll, `Alt+d` detach, `Alt+?` help. Change any of them in `lazy config` → **Shortcuts**: choose an action, press `Enter`, then press the new keys.
 
-> **macOS and the Option key.** Mac keyboards have no Alt key, so terminals
-> send Option as Alt only after you turn that on:
->
-> | Terminal | Setting |
-> |---|---|
-> | Terminal.app | Settings → Profiles → Keyboard → *Use Option as Meta key* |
-> | iTerm2 | Settings → Profiles → Keys → *Left/Right Option key: Esc+* |
-> | Ghostty | `macos-option-as-alt = true` |
-> | kitty | `macos_option_as_alt yes` |
-> | WezTerm | `send_composed_key_when_left_alt_is_pressed = false` |
-> | Alacritty | `[window] option_as_alt = "Both"` |
->
-> If you'd rather not change the terminal, keep `keys.style = "prefix"`, or
-> pick your own keys in `lazy config` → **Shortcuts**: choose an action, press
-> Enter, then press the new keys. (On a Mac without "Option as Meta" you can
-> even use the characters Option types, like `†`.)
+> **Note — Mac and the Option key**
+> Terminals send Option as Alt only when you turn it on: Terminal.app *Use Option as Meta key*, iTerm2 *Option key: Esc+*, Ghostty `macos-option-as-alt = true`, kitty `macos_option_as_alt yes`, Alacritty `option_as_alt = "Both"`. Or just bind the characters Option types (like `†`) in **Shortcuts**.
 
-Prefer panes only? Set `general.tabs = false` (or **Tabs: off** in
-`lazy config`). That hides the tab bar and the tab keys.
+**🐭 Mouse**: click a pane or tab to focus it, click the logo or hint to open the menu, drag borders to resize, drag to select and copy, double-click for a word, wheel to scroll back. Hold Shift to select inside apps that use the mouse themselves.
 
-The status bar is set up in `lazy config` → **Status bar**: tick the items
-you want and choose left, center or right for each. Besides session, tabs,
-host and time, it can show the current directory, the git branch, the running
-program, CPU load, memory, battery, the date, the ssh indicator, other people
-attached, and your own text.
+**📜 Scroll & copy mode** (`Ctrl+a [`): `↑↓` / `jk` move, `PgUp` / `PgDn`, `g` / `G` top / bottom, `/` search up, `?` search down, `n` / `N` next / previous match, `v` select, `V` select lines, `y` copy, `q` leave.
 
-**Mouse:** click the logo or the hint in the status bar to open the menu
-(click an entry to run it), click to focus a pane or tab, drag a border to
-resize, drag to select and copy, double-click to select a word, and scroll the
-wheel to go back through history. Hold Shift to select inside apps that use
-the mouse.
+> **Note — copying**
+> Copies go to your clipboard with the OSC 52 escape sequence, so they work over SSH — as long as your terminal supports OSC 52 (iTerm2, kitty, WezTerm, Ghostty, Alacritty and Windows Terminal do).
 
-> **Copying** sends the selection to your clipboard with the OSC 52 escape
-> sequence, so it works over SSH, but only if your terminal supports OSC 52.
-> Most do (iTerm2, kitty, WezTerm, Ghostty, Alacritty, Windows Terminal). In
-> Terminal.app, or any terminal without it, hold the terminal's own
-> select-modifier (often Option or Shift) and drag to use its native selection.
+**👯 Several terminals, one session**: everyone sees the same session; it takes the size of whoever typed last. A terminal with more room shows the spare space as soft dots.
 
-**Scroll / copy mode** (`Ctrl+a [`): `↑↓`/`jk`, `PgUp`/`PgDn`, `g`/`G`,
-`v` to select, `V` to select lines, `y` to copy, `q` to leave.
+## 🧳 SSH autostart
 
-## SSH autostart (opt-in)
+Opt in, and logging in over SSH looks like this:
 
-When this is on, the lazy menu appears when you log in over SSH:
+1. `ssh my-server` shows the lazy menu
+2. Create a session (pick a layout) or attach to one
+3. Work, then disconnect — the session keeps running
+4. Log in again and pick up where you left off
 
-1. `ssh my-server` shows the lazy menu.
-2. Create a new session (pick a layout) or attach to an existing one.
-3. Work, then disconnect. The session keeps running.
-4. Log in again and attach to the same session.
+Leaving lazy logs you out, so lazy always stays in front. Press `!` in the menu for a plain shell instead.
 
-To turn it on, go to `lazy config` → **SSH autostart**. lazy adds a marked
-snippet to your rc file after you confirm. You can also add it yourself:
+Turn it on in `lazy config` → **SSH autostart** (lazy adds a small marked snippet to your rc file after you confirm), or add it yourself:
 
 ```sh
 lazy shell-init zsh >> ~/.zshrc     # or bash >> ~/.bashrc, fish >> ~/.config/fish/config.fish
 ```
 
-The snippet only runs when the shell is interactive, `$SSH_TTY` is set, stdin
-and stdout are terminals, and you aren't already inside lazy. Because of that,
-`scp`, `sftp`, `rsync` and `ssh host command` are not affected. To skip it for
-one login, choose **Continue without lazy** or set `LAZY_NO_AUTOSTART=1`. It
-needs no change to the SSH server.
+The snippet only runs for interactive SSH logins with a terminal, never inside lazy itself, so `scp`, `sftp`, `rsync` and `ssh host command` are never affected. Skip it once with `LAZY_NO_AUTOSTART=1`. No SSH server changes needed.
 
-## Configuration
+## 🎨 Configuration
 
-The config file lives at `~/.config/lazy/config.toml`, or under
-`$XDG_CONFIG_HOME` if that is set. Every setting is optional. Without a file,
-lazy uses the built-in defaults.
+Everything is optional and lives in `~/.config/lazy/config.toml` (or under `$XDG_CONFIG_HOME`). Most of it can be changed in `lazy config`, with a live preview; saving keeps your own comments in the file.
 
 ```sh
 lazy config default   # print the fully documented default config
-lazy config edit      # open it in $EDITOR (creates it the first time)
+lazy config edit      # open it in $EDITOR
 lazy config check     # validate, with friendly errors
 ```
 
 ```toml
 [theme]
-name = "sakura"            # sakura lavender sky gray | candy rainbow sunset aurora cafe tokyo-night tokyo-neon cyber-city
+name = "candy"        # sakura lavender sky gray | candy rainbow sunset aurora cafe tokyo-night tokyo-neon cyber-city
 [theme.colors]
-accent = "#f5a9c9"         # override any color
+accent = "#ff8fc8"    # override any color
 
 [ui]
-icons = "unicode"          # nerd | unicode | ascii
-border = "rounded"         # rounded | single | bold | double | ascii
+icons = "nerd"        # nerd | unicode | ascii
+symbol = "heart"      # flower heart star sparkle music moon diamond shape
+border = "rounded"    # rounded | single | bold | double | ascii
 pane_frames = true
-symbol = "flower"          # flower | heart | star | sparkle | music | moon | diamond | shape
+dim_inactive = true   # fade the panes you're not in
+
+[general]
+tabs = true           # false: panes only
 
 [status_bar]
-style = "simple"           # simple | badges | deluxe
-position = "bottom"
+style = "deluxe"      # simple | badges | deluxe
 left = ["logo", "session", "tabs"]
-right = ["mode", "hints", "host", "time"]
-# all modules: logo, session, tabs, mode, hints, cwd, git, process, pane, user, host,
-# ssh, clients, load, mem, battery, date, time, text, "text:anything"
+right = ["hints", "cwd", "git", "mem", "time"]
+# also: mode, process, pane, user, host, ssh, clients, load, battery, date, text, "text:anything"
 
 [keys]
-style = "prefix"           # prefix | direct
+style = "prefix"      # prefix | direct
 prefix = "Ctrl+a"
-[keys.prefix_bindings]
-"v" = "split-right"
 
-# A layout of your own. "vertical" puts panes side by side.
+# A layout of your own ("vertical" = side by side)
 [[layouts]]
 name = "dev"
 split = "vertical"
@@ -240,40 +181,39 @@ ratio = 0.6
 panes = [ {}, { split = "horizontal", panes = [ { command = "git status" }, {} ] } ]
 ```
 
-Errors point at the problem and suggest a fix:
+Mistakes get a friendly hint:
 
 ```
 lazy: there's a problem in ~/.config/lazy/config.toml ✿
 
-  [theme] name = 'sakra' is not a theme (did you mean 'sakura'?) (available: sakura, lavender, sky, gray, candy, rainbow, sunset, aurora, cafe, tokyo-night, tokyo-neon, cyber-city)
+  [theme] name = 'sakra' is not a theme (did you mean 'sakura'?)
 ```
 
-## How it works
+> **Note — Nerd Font icons**
+> Icons are drawn by the terminal you type in, so the font only needs to be on that machine (your Mac), not on the server. Installing *Symbols Nerd Font* as a fallback font is enough; Ghostty and WezTerm already include it.
+
+## 🔧 How it works
 
 ```
- lazy (client) ──Unix socket──▶ session server (one per session, setsid'd)
-  raw terminal                    ├─ PTY + shell per pane
+ lazy (client) ──Unix socket──▶ session server (one per session)
+  raw terminal                    ├─ a PTY + shell for every pane
   input → events                  ├─ alacritty_terminal emulation per pane
-  ANSI diff ◀──────────────────── └─ composes panes, bars and popups, sends diffs
+  screen diffs ◀───────────────── └─ composes panes, bars and popups
 ```
 
-- Each session's socket lives in `$XDG_RUNTIME_DIR/lazy/`, or in
-  `/tmp/lazy-<uid>/` with mode `0700`. The server also checks that the peer's
-  uid matches before it accepts a connection.
-- Panes get `TERM=xterm-256color`, `LAZY=1` and `LAZY_SESSION=<name>`. Running
-  `lazy` inside lazy refuses to nest.
-- Logs are written to `~/.local/state/lazy/<session>.log`.
+- Sockets live in `$XDG_RUNTIME_DIR/lazy/` or `/tmp/lazy-<uid>/` (mode `0700`), and the server checks the peer's uid. Session names are claimed with a lock so two starts can't collide
+- Panes get `TERM=xterm-256color`, `LAZY=1` and `LAZY_SESSION=<name>`; lazy won't nest inside itself
+- Logs: `~/.local/state/lazy/<session>.log`
 
-## Building
+## 🛠 Development
 
 ```sh
 cargo build --release
-cargo test
+cargo test             # unit tests + end-to-end tests with real PTYs
 ```
 
-Release binaries are built by GitHub Actions when a `v*` tag is pushed. The
-Linux builds are static (musl).
+Release binaries are built by GitHub Actions when a `v*` tag is pushed. Linux builds are static (musl).
 
-## License
+## 💌 License
 
 MIT — see [LICENSE](LICENSE).

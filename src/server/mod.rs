@@ -74,6 +74,10 @@ pub enum PromptKind {
     RenameTab,
     RenameSession,
     NewSession,
+    /// Search the scrollback (`up`: towards older lines).
+    Search {
+        up: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +194,8 @@ pub struct Server {
     quit: bool,
     last_minute: u64,
     pub stats: Stats,
+    /// Last scrollback search and its direction (for n / N).
+    pub search: Option<(alacritty_terminal::term::search::RegexSearch, alacritty_terminal::index::Direction)>,
     /// Clickable parts of the popup drawn in the last frame.
     pub popup_hits: std::cell::RefCell<Vec<(Rect, PopupHit)>>,
 }
@@ -279,6 +285,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         quit: false,
         last_minute: 0,
         stats: Stats::default(),
+        search: None,
         popup_hits: std::cell::RefCell::new(Vec::new()),
         cfg,
     };
@@ -1224,6 +1231,16 @@ impl Server {
                 self.rename_session(&text)?;
                 self.toast(format!("session renamed to '{text}' ✿"));
             }
+            PromptKind::Search { up } => {
+                use alacritty_terminal::index::Direction;
+                let re = alacritty_terminal::term::search::RegexSearch::new(&text)
+                    .map_err(|_| "that search doesn't work as a pattern".to_string())?;
+                self.search = Some((re, if up { Direction::Left } else { Direction::Right }));
+                self.mode = Mode::Scroll;
+                if !self.search_step(false) {
+                    self.toast(format!("“{text}” not found"));
+                }
+            }
             PromptKind::NewSession => {
                 session::validate_name(&text)?;
                 if text == self.name || session::exists(&text) {
@@ -1236,6 +1253,45 @@ impl Server {
         }
         self.dirty = true;
         Ok(())
+    }
+
+    /// Jump to the next match of the last search (`reverse`: the other way),
+    /// selecting it. Returns false when there is none.
+    pub fn search_step(&mut self, reverse: bool) -> bool {
+        use alacritty_terminal::index::{Boundary, Direction, Side};
+        use alacritty_terminal::selection::{Selection, SelectionType};
+        let Some((mut re, dir)) = self.search.take() else { return false };
+        let dir2 = match (dir, reverse) {
+            (d, false) => d,
+            (Direction::Left, true) => Direction::Right,
+            (Direction::Right, true) => Direction::Left,
+        };
+        let found = match self.active_pane_mut() {
+            Some(p) => {
+                let t = &mut p.term;
+                let cur = t.vi_mode_cursor.point;
+                // Start one cell past the cursor so we don't find the same match again.
+                let origin = match dir2 {
+                    Direction::Left => cur.sub(t, Boundary::Grid, 1),
+                    Direction::Right => cur.add(t, Boundary::Grid, 1),
+                };
+                match t.search_next(&mut re, origin, dir2, Side::Left, None) {
+                    Some(m) => {
+                        let (start, end) = (*m.start(), *m.end());
+                        let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
+                        sel.update(end, Side::Right);
+                        t.selection = Some(sel);
+                        t.vi_goto_point(start);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            None => false,
+        };
+        self.search = Some((re, dir));
+        self.dirty = true;
+        found
     }
 
     pub fn switch_client(&mut self, client: ClientId, name: String) {
