@@ -20,6 +20,19 @@ pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
     if std::env::var_os("LAZY_DEBUG").is_some() {
         eprintln!("[input] client {client}: {ev:?}");
     }
+    // The session takes the size of whoever is actively using it.
+    let active = match &ev {
+        Event::Key(_) | Event::Paste(_) => true,
+        Event::Mouse(m) => !matches!(m.kind, MouseEventKind::Moved),
+        _ => false,
+    };
+    if active && srv.owner != Some(client) {
+        srv.owner = Some(client);
+        if let Some(c) = srv.clients.iter().find(|c| c.id == client) {
+            let (w, h) = (c.cols, c.rows);
+            srv.resize(w, h);
+        }
+    }
     match ev {
         Event::Key(k) => {
             if k.kind == KeyEventKind::Release {
@@ -39,7 +52,12 @@ pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
                 c.rows = rows.max(4);
                 c.prev = None;
             }
-            srv.resize(cols, rows);
+            // Only the terminal in use decides the size.
+            if srv.owner == Some(client) || srv.clients.len() == 1 {
+                srv.resize(cols, rows);
+            } else {
+                srv.dirty = true;
+            }
         }
         Event::FocusGained | Event::FocusLost => {
             let gained = matches!(ev, Event::FocusGained);

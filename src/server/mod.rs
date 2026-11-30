@@ -170,6 +170,8 @@ pub struct Server {
     mode: Mode,
     /// Client that opened the current popup (for "switch session").
     mode_client: Option<ClientId>,
+    /// The client whose terminal size the session uses: whoever typed last.
+    pub owner: Option<ClientId>,
     toast: Option<(String, Instant)>,
     drag: Option<Drag>,
     last_click: Option<(Instant, u16, u16, u8)>,
@@ -246,6 +248,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         ssh: false,
         mode: Mode::Normal,
         mode_client: None,
+        owner: None,
         toast: None,
         drag: None,
         last_click: None,
@@ -371,9 +374,12 @@ impl Server {
                     self.mode_client = None;
                 }
                 // Follow the size of whoever is still here.
-                if let Some(c) = self.clients.last() {
-                    let (c, r) = (c.cols, c.rows);
-                    self.resize(c, r);
+                if self.owner == Some(id) || self.owner.is_none() {
+                    self.owner = self.clients.last().map(|c| c.id);
+                    if let Some(c) = self.clients.last() {
+                        let (c, r) = (c.cols, c.rows);
+                        self.resize(c, r);
+                    }
                 }
                 self.dirty = true;
             }
@@ -414,6 +420,7 @@ impl Server {
         });
         self.ssh = info.ssh;
         self.last_attached = sys::now();
+        self.owner = Some(id);
         self.resize(info.cols, info.rows);
         self.dirty = true;
     }
@@ -447,6 +454,15 @@ impl Server {
             } else {
                 let mut f = Frame::new(c.cols, c.rows);
                 f.blit(&frame);
+                // Space this terminal has but the session doesn't use.
+                let dots = crate::render::Style::fg(self.res.theme.border_inactive);
+                for y in 0..c.rows {
+                    for x in 0..c.cols {
+                        if (x >= frame.w || y >= frame.h) && (x + y) % 2 == 0 {
+                            f.put(x, y, '·', dots);
+                        }
+                    }
+                }
                 f
             };
             let mut out = Vec::with_capacity(16 * 1024);

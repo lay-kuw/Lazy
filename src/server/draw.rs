@@ -750,6 +750,7 @@ impl Server {
         let km = &self.res.keymap;
         let mut v = Vec::new();
         for (a, d) in [
+            (Action::Detach, "detach"),
             (Action::SplitRight, "split →"),
             (Action::SplitDown, "split ↓"),
             (Action::ClosePane, "close pane"),
@@ -759,7 +760,6 @@ impl Server {
             (Action::RenameTab, "rename tab"),
             (Action::CloseTab, "close tab"),
             (Action::Sessions, "sessions"),
-            (Action::Detach, "detach"),
             (Action::KillSession, "end session"),
             (Action::Help, "all keys"),
         ] {
