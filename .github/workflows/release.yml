@@ -47,6 +47,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-notes
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -59,8 +62,11 @@ jobs:
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
+        # Notes come from .github/release-notes/<tag>.md when there is one.
         run: |
+          notes=".github/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
           gh release create "${GITHUB_REF_NAME}" artifacts/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "lazy ${GITHUB_REF_NAME}" \
-            --generate-notes
+            --title "${GITHUB_REF_NAME}" \
+            "$@"
