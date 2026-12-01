@@ -74,9 +74,10 @@ pub struct Ui {
     pub icons: String,
     /// rounded | single | bold | double | ascii
     pub border: String,
-    /// Draw a frame with a title around each pane (when there is more than one).
+    /// Draw a frame with a title around every pane, even a lone one.
     pub pane_frames: bool,
-    /// Frame a pane even when it is alone in its tab.
+    /// No longer used (`pane_frames` covers it); still accepted so older
+    /// config files load.
     pub single_pane_frame: bool,
     /// Fade the panes you're not in, so the focused one stands out.
     pub dim_inactive: bool,

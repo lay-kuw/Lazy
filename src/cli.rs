@@ -7,19 +7,35 @@ use lexopt::prelude::*;
 
 #[derive(Debug)]
 pub enum Command {
-    Menu { autostart: bool },
+    /// `autostart`: started by the shell snippet. `stay`: leaving lazy goes
+    /// back to that shell (local terminals) instead of ending it.
+    Menu {
+        autostart: bool,
+        stay: bool,
+    },
     Open(String),
-    New { name: Option<String>, layout: Option<String>, cwd: Option<PathBuf>, detached: bool },
+    New {
+        name: Option<String>,
+        layout: Option<String>,
+        cwd: Option<PathBuf>,
+        detached: bool,
+    },
     Attach(Option<String>),
     List,
-    Rename { old: String, new: String },
-    Kill { name: Option<String>, all: bool },
+    Rename {
+        old: String,
+        new: String,
+    },
+    Kill {
+        name: Option<String>,
+        all: bool,
+    },
     Settings,
     ConfigPath,
     ConfigCheck,
     ConfigEdit,
     ConfigDefault,
-    ShellInit(String),
+    ShellInit(String, crate::shell::Autostart),
     Help,
     Version,
     Server(ServerArgs),
@@ -70,7 +86,10 @@ USAGE
   lazy config                open the settings screen
   lazy config path|check|edit|default
                              show path / validate / open in $EDITOR / print defaults
-  lazy shell-init <shell>    print the opt-in SSH autostart snippet (bash, zsh, fish)
+  lazy shell-init <shell>    print the opt-in autostart snippet (bash, zsh, fish)
+      --local                  also in local terminals (leaving lazy: back to the shell)
+      --close                  local terminals: leaving lazy closes the window
+      --no-ssh                 not on SSH logins
 
   -h, --help                 show this help
   -V, --version              show the version
@@ -94,7 +113,7 @@ where
 {
     let mut p = lexopt::Parser::from_args(args);
     let first = match p.next()? {
-        None => return Ok(Command::Menu { autostart: false }),
+        None => return Ok(Command::Menu { autostart: false, stay: false }),
         Some(a) => a,
     };
 
@@ -102,8 +121,17 @@ where
         Short('h') | Long("help") => Ok(Command::Help),
         Short('V') | Long("version") => Ok(Command::Version),
         Long("autostart") => {
+            let stay = match p.optional_value() {
+                None => false,
+                Some(v) if v == "stay" => true,
+                Some(v) => {
+                    return Err(
+                        format!("unknown --autostart mode '{}' (try --autostart=stay)", v.to_string_lossy()).into()
+                    );
+                }
+            };
             no_more(&mut p)?;
-            Ok(Command::Menu { autostart: true })
+            Ok(Command::Menu { autostart: true, stay })
         }
         Value(v) => {
             let word = v.string()?;
@@ -154,9 +182,24 @@ where
                     }
                 }
                 "shell-init" => {
-                    let shell = opt_value(&mut p)?.unwrap_or_else(crate::shell::detect);
-                    no_more(&mut p)?;
-                    Ok(Command::ShellInit(shell))
+                    let mut shell = None;
+                    let mut opts = crate::shell::Autostart::default();
+                    while let Some(arg) = p.next()? {
+                        match arg {
+                            Long("local") => opts.local = true,
+                            Long("close") => opts.local_close = true,
+                            Long("no-ssh") => opts.ssh = false,
+                            Value(v) if shell.is_none() => shell = Some(v.string()?),
+                            other => return Err(other.unexpected()),
+                        }
+                    }
+                    if opts.local_close && !opts.local {
+                        return Err("--close goes with --local".into());
+                    }
+                    if !opts.ssh && !opts.local {
+                        return Err("with --no-ssh, add --local (or there's nothing to start)".into());
+                    }
+                    Ok(Command::ShellInit(shell.unwrap_or_else(crate::shell::detect), opts))
                 }
                 "help" => Ok(Command::Help),
                 "version" => Ok(Command::Version),
@@ -245,7 +288,9 @@ mod tests {
 
     #[test]
     fn bare_is_menu() {
-        assert!(matches!(parse(&[]), Command::Menu { autostart: false }));
+        assert!(matches!(parse(&[]), Command::Menu { autostart: false, .. }));
+        assert!(matches!(parse(&["--autostart"]), Command::Menu { autostart: true, stay: false }));
+        assert!(matches!(parse(&["--autostart=stay"]), Command::Menu { autostart: true, stay: true }));
     }
 
     #[test]

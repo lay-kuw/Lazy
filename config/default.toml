@@ -48,11 +48,9 @@ name = "sakura"
 icons = "unicode"
 # rounded | single | bold | double | ascii
 border = "rounded"
-# Frame each pane with a small title when a tab has more than one pane.
+# Frame every pane with a small title, even when it's the only one.
 # false: thin separator lines only (more room for your work).
 pane_frames = true
-# Frame a pane even when it's the only one in its tab.
-single_pane_frame = false
 # Fade the panes you're not in, so the focused one stands out.
 dim_inactive = true
 # Show the ✿ logo in the status bar and menus.

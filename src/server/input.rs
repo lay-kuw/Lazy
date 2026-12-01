@@ -496,7 +496,7 @@ fn toggle_sel(t: &mut alacritty_terminal::Term<super::pane::Listener>, ty: Selec
 
 fn pane_at(srv: &Server, x: u16, y: u16) -> Option<(PaneId, Rect)> {
     let tab = srv.tab();
-    srv.visible_rects(tab).into_iter().map(|(id, r)| (id, srv.inner(tab, r))).find(|(_, r)| r.contains(x, y))
+    srv.visible_rects(tab).into_iter().map(|(id, r)| (id, srv.inner(r))).find(|(_, r)| r.contains(x, y))
 }
 
 fn grid_point(srv: &Server, id: PaneId, inner: Rect, x: u16, y: u16) -> Point {
@@ -632,7 +632,7 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
                     Drag::Select(id) => {
                         let tab = srv.tab();
                         if let Some((_, r)) = srv.visible_rects(tab).into_iter().find(|(p, _)| *p == id) {
-                            let inner = srv.inner(tab, r);
+                            let inner = srv.inner(r);
                             let pt = grid_point(srv, id, inner, x, y);
                             if let Some(p) = srv.panes.get_mut(&id) {
                                 if y < inner.y {
@@ -748,7 +748,7 @@ fn divider_at(srv: &Server, x: u16, y: u16) -> Option<crate::layout::Divider> {
     if tab.zoomed {
         return None;
     }
-    let framed = srv.framed(tab);
+    let framed = srv.framed();
     let gap = if framed { 0 } else { 1 };
     tab.root.dividers(srv.main_area(), gap).into_iter().find(|d| {
         let near = |v: u16| if framed { v + 1 == d.pos || v == d.pos } else { v == d.pos };
@@ -760,7 +760,7 @@ fn divider_at(srv: &Server, x: u16, y: u16) -> Option<crate::layout::Divider> {
 }
 
 fn drag_divider(srv: &mut Server, d: &crate::layout::Divider, x: u16, y: u16) {
-    let framed = srv.framed(srv.tab());
+    let framed = srv.framed();
     let gap = if framed { 0.0 } else { 1.0 };
     let ratio = match d.axis {
         Axis::LeftRight => (x.saturating_sub(d.area.x) as f32) / (d.area.w as f32 - gap).max(1.0),

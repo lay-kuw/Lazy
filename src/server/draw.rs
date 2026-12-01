@@ -200,7 +200,7 @@ impl Server {
         let area = self.main_area();
         let tab = self.tab();
         let rects = self.visible_rects(tab);
-        let framed = self.framed(tab);
+        let framed = self.framed();
         let active = tab.active;
         let popup_open = matches!(
             self.mode,
@@ -904,7 +904,7 @@ impl Server {
         let th = &self.res.theme;
         let tab = self.tab();
         for (n, (id, r)) in self.visible_rects(tab).iter().enumerate() {
-            let inner = self.inner(tab, *r);
+            let inner = self.inner(*r);
             let picked = *id == sel;
             let icon = self.pane_icon(n);
             let label = if picked { format!(" {} {icon} ⏎ ", self.res.icons.pointer) } else { format!(" {icon} ") };

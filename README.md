@@ -28,7 +28,7 @@
 - [Install](#-install)
 - [How to use](#-how-to-use)
 - [Inside a session](#-inside-a-session)
-- [SSH autostart](#-ssh-autostart)
+- [Auto Start](#-auto-start)
 - [Configuration](#-configuration)
 - [How it works](#-how-it-works)
 - [Development](#-development)
@@ -39,7 +39,7 @@
 - **🎀 A menu that guides you**: just type `lazy`. Create, attach, rename and end sessions with the arrow keys (or the mouse). The bottom line always shows the keys that work right now
 - **🪄 Keys on screen**: press `Ctrl+a` and a little popup lists what you can do. Pick with the arrows and `Enter`, or press the key. Prefer no prefix? Switch to direct shortcuts like `Alt+t` and make your own
 - **◫ Panes & tabs**: split side by side or stacked, pick from Single / Vertical / Horizontal / Main + Stack previews, resize by dragging borders, zoom, move between panes and tabs with a picker. Tabs can be turned off if you only want panes
-- **🧳 Made for SSH**: sessions live in a background server, so they survive detaching and dropped connections. Opt in, and the menu greets you every time you log in
+- **🧳 Made for SSH**: sessions live in a background server, so they survive detaching and dropped connections. Opt in, and the menu greets you every time you log in — or every time you open a terminal on your own machine
 - **🍬 Twelve themes**: soft single-color sakura, lavender, sky and gray, plus colorful candy, rainbow, sunset, aurora, cafe, tokyo-night, tokyo-neon and cyber-city, which paint every pane frame with a gradient
 - **♡ Your own symbol**: flower ✿, heart ♥, star ★, sparkle ✦, music ♪, moon ☾, diamond ◆ or shape ● becomes the logo and the pane icons. With a Nerd Font they turn into cute icons
 - **🌈 Three status bars**: simple, badges, or deluxe (a filled powerline bar). Tick the items you like: directory, git branch, running program, CPU, memory, battery, time and more
@@ -81,7 +81,7 @@ lazy new dev -l main-stack -c ~/src/dev
 lazy ls              # list sessions
 lazy rename dev api
 lazy kill api        # end a session (--all for every session)
-lazy config          # settings: theme, symbol, status bar, shortcuts, SSH autostart
+lazy config          # settings: theme, symbol, status bar, shortcuts, Auto Start
 lazy --help
 ```
 
@@ -120,24 +120,32 @@ Press the **prefix** (`Ctrl+a`) and a popup shows what you can do:
 
 **👯 Several terminals, one session**: everyone sees the same session; it takes the size of whoever typed last. A terminal with more room shows the spare space as soft dots.
 
-## 🧳 SSH autostart
+## 🧳 Auto Start
 
-Opt in, and logging in over SSH looks like this:
+Let the lazy menu show up by itself. Pick where in `lazy config` → **Auto Start**:
+
+| Where | When | Leaving lazy |
+|---|---|---|
+| **SSH login** | you log in with `ssh my-server` | logs you out, so lazy always stays in front |
+| **Local terminal** | you open a terminal window or tab on your own machine (a Mac, a Linux desktop) | back to the shell, or close the window — your choice |
+
+Over SSH it looks like this:
 
 1. `ssh my-server` shows the lazy menu
 2. Create a session (pick a layout) or attach to one
 3. Work, then disconnect — the session keeps running
 4. Log in again and pick up where you left off
 
-Leaving lazy logs you out, so lazy always stays in front. Press `!` in the menu for a plain shell instead.
+Press `!` in the menu for a plain shell instead.
 
-Turn it on in `lazy config` → **SSH autostart** (lazy adds a small marked snippet to your rc file after you confirm), or add it yourself:
+lazy adds a small marked snippet to your rc file after you confirm, or add it yourself:
 
 ```sh
-lazy shell-init zsh >> ~/.zshrc     # or bash >> ~/.bashrc, fish >> ~/.config/fish/config.fish
+lazy shell-init zsh >> ~/.zshrc            # SSH logins (or bash >> ~/.bashrc, fish >> ~/.config/fish/config.fish)
+lazy shell-init zsh --local >> ~/.zshrc    # SSH and local terminals (--close: leaving closes the window, --no-ssh: local only)
 ```
 
-The snippet only runs for interactive SSH logins with a terminal, never inside lazy itself, so `scp`, `sftp`, `rsync` and `ssh host command` are never affected. Skip it once with `LAZY_NO_AUTOSTART=1`. No SSH server changes needed.
+The snippet only runs in interactive shells with a terminal, never inside lazy itself, so `scp`, `sftp`, `rsync` and `ssh host command` are never affected. Terminals inside editors (VS Code and friends, JetBrains) and tmux are left alone. Skip it once with `LAZY_NO_AUTOSTART=1`. No SSH server changes needed.
 
 ## 🎨 Configuration
 
@@ -159,7 +167,7 @@ accent = "#ff8fc8"    # override any color
 icons = "nerd"        # nerd | unicode | ascii
 symbol = "heart"      # flower heart star sparkle music moon diamond shape
 border = "rounded"    # rounded | single | bold | double | ascii
-pane_frames = true
+pane_frames = true    # false: thin lines between panes instead of frames
 dim_inactive = true   # fade the panes you're not in (on by default)
 
 [general]

@@ -110,8 +110,8 @@ enum Overlay {
 #[derive(Clone, Debug)]
 enum ConfirmAction {
     Kill(String),
-    InstallSsh(String),
-    UninstallSsh(String),
+    InstallAuto(String, shell::Autostart),
+    UninstallAuto(String),
     DiscardSettings,
 }
 
@@ -141,6 +141,7 @@ enum Hit {
     Setting(usize),
     Status(usize),
     Bind(usize),
+    Auto(usize),
     Yes,
     No,
     Key(KeyCode),
@@ -167,6 +168,9 @@ struct App {
     binds: Vec<(Action, Vec<Combo>)>,
     binds_sel: usize,
     ssh_shell: String,
+    /// Auto Start choices being edited, and the selected row.
+    auto: shell::Autostart,
+    auto_sel: usize,
     message: Option<(String, bool)>,
     layouts: Vec<String>,
 }
@@ -222,6 +226,8 @@ impl App {
             binds: Vec::new(),
             binds_sel: 0,
             ssh_shell: shell::detect(),
+            auto: shell::Autostart::default(),
+            auto_sel: 0,
             message: None,
             layouts,
             cfg,
@@ -263,7 +269,6 @@ impl App {
             mk("Icons", opt(&["unicode", "nerd", "ascii"]), &c.ui.icons),
             mk("Borders", opt(theme::BORDER_NAMES), &c.ui.border),
             mk("Pane frames", opt(&["on", "off"]), onoff(c.ui.pane_frames)),
-            mk("Single pane frame", opt(&["off", "on"]), onoff(c.ui.single_pane_frame)),
             mk("Tabs", opt(&["on", "off"]), onoff(c.general.tabs)),
             mk("Key style", opt(&["prefix", "direct"]), &c.keys.style),
             mk("Prefix key", prefixes, &c.keys.prefix),
@@ -311,7 +316,6 @@ impl App {
         c.ui.icons = self.setting("Icons").into();
         c.ui.border = self.setting("Borders").into();
         c.ui.pane_frames = self.setting("Pane frames") == "on";
-        c.ui.single_pane_frame = self.setting("Single pane frame") == "on";
         c.general.tabs = self.setting("Tabs") == "on";
         c.keys.style = self.setting("Key style").into();
         c.keys.prefix = self.setting("Prefix key").into();
@@ -406,7 +410,6 @@ impl App {
             ("ui", "border", s(&c.ui.border)),
             ("ui", "symbol", s(&c.ui.symbol)),
             ("ui", "pane_frames", b(c.ui.pane_frames)),
-            ("ui", "single_pane_frame", b(c.ui.single_pane_frame)),
             ("general", "tabs", b(c.general.tabs)),
             ("status_bar", "show", b(c.status_bar.show)),
             ("status_bar", "left", arr(&c.status_bar.left)),
@@ -545,12 +548,15 @@ impl App {
         } else {
             format!("Attach  ({n} session{})", if n == 1 { "" } else { "s" })
         };
-        let exit_label = if self.autostart { "Exit  (log out)" } else { "Exit" };
+        let exit_label = match leave_word(self.autostart) {
+            Some(w) => format!("Exit  ({w})"),
+            None => "Exit".into(),
+        };
         let items: [(&str, String, &str); MAIN_ITEMS] = [
             (ic.new, "Create".into(), "n"),
             (ic.attach, attach_label, "a"),
             (ic.settings, "Settings".into(), "s"),
-            (ic.exit, exit_label.into(), "q"),
+            (ic.exit, exit_label, "q"),
         ];
         for (i, (icon, label, key)) in items.iter().enumerate() {
             let sel = i == self.main_sel;
@@ -590,7 +596,8 @@ impl App {
             );
         }
         if self.autostart {
-            vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "sessions"), ("!", "shell"), ("q", "log out")]
+            let w = leave_word(true).unwrap_or("quit");
+            vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "sessions"), ("!", "shell"), ("q", w)]
         } else {
             vec![("↑↓", "move"), ("⏎", "select"), ("n", "new"), ("a", "sessions"), ("s", "settings"), ("q", "quit")]
         }
@@ -722,10 +729,15 @@ impl App {
         }
         let on = self.status.modules.iter().filter(|(_, s)| s.is_some()).count();
         let pos = POSITIONS[self.status.position];
-        let ssh_state = if shell::is_installed(&self.ssh_shell) { "on" } else { "off" };
+        let auto_state = match shell::installed(&self.ssh_shell) {
+            Some(a) if a.ssh && a.local => "ssh + local",
+            Some(a) if a.local => "local",
+            Some(a) if a.ssh => "ssh",
+            _ => "off",
+        };
         let specials = [
             ("Status bar", format!("{pos} · {on} items · open ›")),
-            ("SSH autostart", format!("{ssh_state} · open ›")),
+            ("Auto Start", format!("{auto_state} · open ›")),
             ("Save", "write config.toml ✓".to_string()),
         ];
         for (k, (label, value)) in specials.iter().enumerate() {
@@ -840,17 +852,17 @@ impl App {
 
     fn draw_ssh(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
         let th = &res.theme;
-        let card = self.card(f, 76, 24);
+        let card = self.card(f, 76, 26);
         widgets::card_box(f, res, card);
-        f.text(card.x + 2, card.y, " SSH autostart ", Style::new(th.accent, th.menu_bg).bold(), card.right());
+        f.text(card.x + 2, card.y, " Auto Start ", Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
         let normal = Style::new(th.menu_fg, th.menu_bg);
         let muted = Style::new(th.muted, th.menu_bg);
         let mut y = inner.y;
         for line in [
-            "Show this menu automatically when you log in over SSH.",
-            "Only interactive logins: scp, sftp, rsync and `ssh host cmd` are never touched.",
-            "Leaving lazy logs you out; press ! in the menu for a plain shell.",
+            "Show this menu by itself when a terminal opens.",
+            "Only interactive shells: scp, sftp, rsync and `ssh host cmd` are never touched. \
+             Editor terminals (VS Code, JetBrains) and tmux are skipped.",
         ] {
             for l in crate::render::wrap(line, inner.w) {
                 f.text(inner.x, y, &l, normal, inner.right());
@@ -858,52 +870,57 @@ impl App {
             }
         }
         y += 1;
+        let a = self.auto;
+        let onoff = |b: bool| if b { "‹ on ›" } else { "‹ off ›" };
         let rc = shell::rc_file(&self.ssh_shell).map(|p| home_short(&p)).unwrap_or_default();
-        let installed = shell::is_installed(&self.ssh_shell);
-        f.text(inner.x, y, "Shell", normal, inner.right());
-        f.text(
-            inner.x + 10,
-            y,
-            &format!("‹ {} ›  {}", self.ssh_shell, rc),
-            Style::new(th.accent, th.menu_bg).bold(),
-            inner.right(),
-        );
-        y += 1;
-        f.text(inner.x, y, "Status", normal, inner.right());
-        let (st, sc) = if !installed {
-            ("not enabled", th.muted)
-        } else if shell::is_current(&self.ssh_shell) {
-            ("enabled ✿", th.accent3)
-        } else {
-            ("enabled (older snippet — press i to update)", th.warning)
-        };
-        f.text(inner.x + 10, y, st, Style::new(sc, th.menu_bg).bold(), inner.right());
-        y += 2;
-        f.text(inner.x, y, "The snippet (you can also add it by hand):", muted, inner.right());
-        y += 1;
-        let snip = shell::snippet(&self.ssh_shell).unwrap_or_default();
-        for l in snip.lines() {
-            if y >= inner.bottom() {
-                break;
-            }
-            f.text(
-                inner.x + 1,
-                y,
-                &truncate(l, inner.w.saturating_sub(1)),
-                Style::new(th.accent2, th.menu_bg),
-                inner.right(),
-            );
+        let rows = [
+            ("SSH login", onoff(a.ssh).to_string(), false),
+            ("Local terminal", onoff(a.local).to_string(), false),
+            (
+                "  when you leave",
+                if a.local_close { "‹ close the window ›" } else { "‹ back to the shell ›" }.to_string(),
+                !a.local,
+            ),
+            ("Shell", format!("‹ {} ›  {}", self.ssh_shell, rc), false),
+        ];
+        for (i, (label, value, disabled)) in rows.iter().enumerate() {
+            let r = Rect::new(inner.x, y, inner.w, 1);
+            widgets::setting_row_at(f, res, r, label, value, self.auto_sel == i, *disabled, 22);
+            self.hit(r, Hit::Auto(i));
             y += 1;
         }
-        if installed {
-            if shell::is_current(&self.ssh_shell) {
-                vec![("←→", "shell"), ("u", "remove from rc"), ("esc", "back")]
-            } else {
-                vec![("←→", "shell"), ("i", "update"), ("u", "remove from rc"), ("esc", "back")]
+        y += 1;
+        let installed = shell::installed(&self.ssh_shell);
+        let (st, sc) = match installed {
+            _ if installed.is_some_and(|i| i == a) && shell::is_current(&self.ssh_shell, a) => {
+                ("enabled ✿", th.accent3)
             }
-        } else {
-            vec![("←→", "shell"), ("i", "add to rc"), ("esc", "back")]
+            None if !a.any() => ("not enabled", th.muted),
+            Some(i) if i == a => ("enabled (older snippet — press ⏎ to update)", th.warning),
+            _ => ("not applied yet — press ⏎ to save", th.warning),
+        };
+        f.text(inner.x + 3, y, "Status", normal, inner.right());
+        f.text(inner.x + 22, y, st, Style::new(sc, th.menu_bg).bold(), inner.right());
+        y += 2;
+        if a.any() {
+            f.text(inner.x, y, "The snippet (you can also add it by hand):", muted, inner.right());
+            y += 1;
+            let snip = shell::snippet(&self.ssh_shell, a).unwrap_or_default();
+            for l in snip.lines() {
+                if y >= inner.bottom() {
+                    break;
+                }
+                f.text(
+                    inner.x + 1,
+                    y,
+                    &truncate(l, inner.w.saturating_sub(1)),
+                    Style::new(th.accent2, th.menu_bg),
+                    inner.right(),
+                );
+                y += 1;
+            }
         }
+        vec![("↑↓", "move"), ("←→", "change"), ("⏎", "save"), ("esc", "back")]
     }
 
     // ───────────────────────────── input ─────────────────────────────
@@ -998,11 +1015,11 @@ impl App {
                 }
                 Err(e) => self.flash(e, true),
             },
-            ConfirmAction::InstallSsh(sh) => match shell::install(&sh) {
-                Ok(p) => self.flash(format!("added to {} ✿ — log in again over SSH to see it", home_short(&p)), false),
+            ConfirmAction::InstallAuto(sh, opts) => match shell::install(&sh, opts) {
+                Ok(p) => self.flash(format!("saved to {} ✿ — open a new terminal to see it", home_short(&p)), false),
                 Err(e) => self.flash(e, true),
             },
-            ConfirmAction::UninstallSsh(sh) => match shell::uninstall(&sh) {
+            ConfirmAction::UninstallAuto(sh) => match shell::uninstall(&sh) {
                 Ok(p) => self.flash(format!("removed from {}", home_short(&p)), false),
                 Err(e) => self.flash(e, true),
             },
@@ -1204,7 +1221,7 @@ impl App {
                 self.status.sel = 0;
                 self.screen = Screen::Status;
             }
-            KeyCode::Enter | KeyCode::Right if self.settings_sel == n + 1 => self.screen = Screen::Ssh,
+            KeyCode::Enter | KeyCode::Right if self.settings_sel == n + 1 => self.open_auto(),
             KeyCode::Enter => self.save_settings(),
             _ => {}
         }
@@ -1339,26 +1356,54 @@ impl App {
         None
     }
 
+    fn open_auto(&mut self) {
+        self.auto = shell::installed(&self.ssh_shell).unwrap_or(shell::Autostart { ssh: false, ..Default::default() });
+        self.auto_sel = 0;
+        self.screen = Screen::Ssh;
+    }
+
     fn key_ssh(&mut self, k: KeyEvent) -> Option<MenuResult> {
         const SHELLS: [&str; 3] = ["zsh", "bash", "fish"];
-        let cur = SHELLS.iter().position(|s| *s == self.ssh_shell).unwrap_or(0);
+        const ROWS: usize = 4;
+        let change = |app: &mut App, forward: bool| match app.auto_sel {
+            0 => app.auto.ssh = !app.auto.ssh,
+            1 => app.auto.local = !app.auto.local,
+            2 if app.auto.local => app.auto.local_close = !app.auto.local_close,
+            3 => {
+                let cur = SHELLS.iter().position(|s| *s == app.ssh_shell).unwrap_or(0);
+                app.ssh_shell = SHELLS[if forward { (cur + 1) % 3 } else { (cur + 2) % 3 }].into();
+                // Show what that shell's rc file has.
+                app.auto =
+                    shell::installed(&app.ssh_shell).unwrap_or(shell::Autostart { ssh: false, ..Default::default() });
+            }
+            _ => {}
+        };
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Settings,
-            KeyCode::Left | KeyCode::Char('h') => self.ssh_shell = SHELLS[(cur + 2) % 3].into(),
-            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => self.ssh_shell = SHELLS[(cur + 1) % 3].into(),
-            KeyCode::Char('i') | KeyCode::Enter if !shell::is_current(&self.ssh_shell) => {
+            KeyCode::Up | KeyCode::Char('k') => self.auto_sel = (self.auto_sel + ROWS - 1) % ROWS,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.auto_sel = (self.auto_sel + 1) % ROWS,
+            KeyCode::Left | KeyCode::Char('h') => change(self, false),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => change(self, true),
+            KeyCode::Enter => {
                 let rc = shell::rc_file(&self.ssh_shell).map(|p| home_short(&p)).unwrap_or_default();
-                self.overlay = Overlay::Confirm {
-                    message: format!("Add the lazy autostart snippet to {rc}? Nothing else in the file is changed."),
-                    action: ConfirmAction::InstallSsh(self.ssh_shell.clone()),
-                };
-            }
-            KeyCode::Char('u') if shell::is_installed(&self.ssh_shell) => {
-                let rc = shell::rc_file(&self.ssh_shell).map(|p| home_short(&p)).unwrap_or_default();
-                self.overlay = Overlay::Confirm {
-                    message: format!("Remove the lazy autostart snippet from {rc}?"),
-                    action: ConfirmAction::UninstallSsh(self.ssh_shell.clone()),
-                };
+                let installed = shell::installed(&self.ssh_shell);
+                if self.auto.any() {
+                    if installed == Some(self.auto) && shell::is_current(&self.ssh_shell, self.auto) {
+                        self.flash("already saved ✿", false);
+                    } else {
+                        self.overlay = Overlay::Confirm {
+                            message: format!(
+                                "Save the lazy autostart snippet to {rc}? Nothing else in the file is changed."
+                            ),
+                            action: ConfirmAction::InstallAuto(self.ssh_shell.clone(), self.auto),
+                        };
+                    }
+                } else if installed.is_some() {
+                    self.overlay = Overlay::Confirm {
+                        message: format!("Turn Auto Start off and remove the snippet from {rc}?"),
+                        action: ConfirmAction::UninstallAuto(self.ssh_shell.clone()),
+                    };
+                }
             }
             _ => {}
         }
@@ -1381,6 +1426,7 @@ impl App {
                 (Some(Hit::Setting(i)), Screen::Settings) => self.settings_sel = i,
                 (Some(Hit::Status(i)), Screen::Status) => self.status.sel = i,
                 (Some(Hit::Bind(i)), Screen::Keys) => self.binds_sel = i,
+                (Some(Hit::Auto(i)), Screen::Ssh) => self.auto_sel = i,
                 _ => {}
             },
             MouseEventKind::Down(MouseButton::Left) => match hit {
@@ -1416,6 +1462,10 @@ impl App {
                 Some(Hit::Status(i)) => {
                     self.status.sel = i;
                     return self.key(key(KeyCode::Char(' ')));
+                }
+                Some(Hit::Auto(i)) => {
+                    self.auto_sel = i;
+                    return self.key(key(KeyCode::Right));
                 }
                 Some(Hit::Setting(i)) => {
                     if self.settings_sel != i {
@@ -1503,6 +1553,17 @@ fn run(app: &mut App) -> Result<MenuResult, String> {
 
 /// `exit_selected`: start with the cursor on Exit (after leaving a session
 /// with `exit`).
+/// What leaving the menu does to the shell that started it.
+fn leave_word(ends_shell: bool) -> Option<&'static str> {
+    if !ends_shell {
+        None
+    } else if std::env::var_os("SSH_TTY").is_some() {
+        Some("log out")
+    } else {
+        Some("close")
+    }
+}
+
 pub fn run_menu(cfg: Config, autostart: bool, note: Option<String>, exit_selected: bool) -> Result<MenuResult, String> {
     let mut app = App::new(cfg, autostart, false);
     if let Some(n) = note {

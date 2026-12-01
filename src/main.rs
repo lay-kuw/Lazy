@@ -62,8 +62,8 @@ fn run(cmd: Command) -> Result<ExitCode, String> {
             println!("lazy {VERSION}");
             Ok(ExitCode::SUCCESS)
         }
-        Command::ShellInit(shell) => {
-            print!("{}", shell::snippet(&shell)?);
+        Command::ShellInit(shell, opts) => {
+            print!("{}", shell::snippet(&shell, opts)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::List => {
@@ -107,7 +107,7 @@ fn run(cmd: Command) -> Result<ExitCode, String> {
             tui::run_settings(cfg)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Menu { autostart } => {
+        Command::Menu { autostart, stay } => {
             if autostart && (std::env::var_os("LAZY").is_some() || !sys::is_tty()) {
                 // Never nest, never disturb non-interactive logins — and never
                 // return 0 here, which the shell snippet reads as "log out".
@@ -122,7 +122,8 @@ fn run(cmd: Command) -> Result<ExitCode, String> {
             let mut exit_next = false;
             loop {
                 let cfg = config::Config::load()?;
-                match tui::run_menu(cfg, autostart, note.take(), exit_next)? {
+                // The menu says "log out" / "close" only when leaving really does.
+                match tui::run_menu(cfg, autostart && !stay, note.take(), exit_next)? {
                     tui::MenuResult::Attach(name) => {
                         let end = client::attach(&name)?;
                         if !autostart {

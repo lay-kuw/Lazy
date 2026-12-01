@@ -709,10 +709,8 @@ impl Server {
     }
 
     /// Whether the visible panes of a tab are drawn with frames.
-    pub fn framed(&self, tab: &Tab) -> bool {
-        let ui = &self.cfg.ui;
-        let alone = tab.zoomed || tab.root.panes().len() == 1;
-        ui.pane_frames && (!alone || ui.single_pane_frame)
+    pub fn framed(&self) -> bool {
+        self.cfg.ui.pane_frames
     }
 
     /// Outer rectangles of the visible panes of a tab.
@@ -721,12 +719,12 @@ impl Server {
         if tab.zoomed {
             return vec![(tab.active, area)];
         }
-        let gap = if self.framed(tab) { 0 } else { 1 };
+        let gap = if self.framed() { 0 } else { 1 };
         tab.root.rects(area, gap)
     }
 
-    pub fn inner(&self, tab: &Tab, r: Rect) -> Rect {
-        if self.framed(tab) { r.inner(1) } else { r }
+    pub fn inner(&self, r: Rect) -> Rect {
+        if self.framed() { r.inner(1) } else { r }
     }
 
     fn resize(&mut self, cols: u16, rows: u16) {
@@ -740,9 +738,9 @@ impl Server {
         for tab in &self.tabs {
             let area = self.main_area();
             let ui = &self.cfg.ui;
-            let framed = ui.pane_frames && (tab.root.panes().len() > 1 || ui.single_pane_frame);
+            let framed = ui.pane_frames;
             let gap = if framed { 0 } else { 1 };
-            let zoom_rect = if ui.pane_frames && ui.single_pane_frame { area.inner(1) } else { area };
+            let zoom_rect = if framed { area.inner(1) } else { area };
             for (id, r) in tab.root.rects(area, gap) {
                 let r = if tab.zoomed && id == tab.active {
                     zoom_rect
