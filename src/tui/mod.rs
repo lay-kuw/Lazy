@@ -264,7 +264,6 @@ impl App {
             mk("Borders", opt(theme::BORDER_NAMES), &c.ui.border),
             mk("Pane frames", opt(&["on", "off"]), onoff(c.ui.pane_frames)),
             mk("Single pane frame", opt(&["off", "on"]), onoff(c.ui.single_pane_frame)),
-            mk("Dim inactive panes", opt(&["off", "on"]), onoff(c.ui.dim_inactive)),
             mk("Tabs", opt(&["on", "off"]), onoff(c.general.tabs)),
             mk("Key style", opt(&["prefix", "direct"]), &c.keys.style),
             mk("Prefix key", prefixes, &c.keys.prefix),
@@ -313,7 +312,6 @@ impl App {
         c.ui.border = self.setting("Borders").into();
         c.ui.pane_frames = self.setting("Pane frames") == "on";
         c.ui.single_pane_frame = self.setting("Single pane frame") == "on";
-        c.ui.dim_inactive = self.setting("Dim inactive panes") == "on";
         c.general.tabs = self.setting("Tabs") == "on";
         c.keys.style = self.setting("Key style").into();
         c.keys.prefix = self.setting("Prefix key").into();
@@ -409,7 +407,6 @@ impl App {
             ("ui", "symbol", s(&c.ui.symbol)),
             ("ui", "pane_frames", b(c.ui.pane_frames)),
             ("ui", "single_pane_frame", b(c.ui.single_pane_frame)),
-            ("ui", "dim_inactive", b(c.ui.dim_inactive)),
             ("general", "tabs", b(c.general.tabs)),
             ("status_bar", "show", b(c.status_bar.show)),
             ("status_bar", "left", arr(&c.status_bar.left)),

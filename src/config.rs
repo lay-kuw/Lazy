@@ -100,7 +100,7 @@ impl Default for Ui {
             border: "rounded".into(),
             pane_frames: true,
             single_pane_frame: false,
-            dim_inactive: false,
+            dim_inactive: true,
             logo: true,
             truecolor: "auto".into(),
             hints_popup: true,

@@ -160,7 +160,7 @@ icons = "nerd"        # nerd | unicode | ascii
 symbol = "heart"      # flower heart star sparkle music moon diamond shape
 border = "rounded"    # rounded | single | bold | double | ascii
 pane_frames = true
-dim_inactive = true   # fade the panes you're not in
+dim_inactive = true   # fade the panes you're not in (on by default)
 
 [general]
 tabs = true           # false: panes only
