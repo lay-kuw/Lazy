@@ -727,17 +727,9 @@ impl App {
             self.hit(r, Hit::Setting(i));
             y += 1;
         }
-        let on = self.status.modules.iter().filter(|(_, s)| s.is_some()).count();
-        let pos = POSITIONS[self.status.position];
-        let auto_state = match shell::installed(&self.ssh_shell) {
-            Some(a) if a.ssh && a.local => "ssh + local",
-            Some(a) if a.local => "local",
-            Some(a) if a.ssh => "ssh",
-            _ => "off",
-        };
         let specials = [
-            ("Status bar", format!("{pos} · {on} items · open ›")),
-            ("Auto Start", format!("{auto_state} · open ›")),
+            ("Status bar", "open ›".to_string()),
+            ("Auto Start", "open ›".to_string()),
             ("Save", "write config.toml ✓".to_string()),
         ];
         for (k, (label, value)) in specials.iter().enumerate() {
