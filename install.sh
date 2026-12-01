@@ -174,14 +174,19 @@ if [ "$on_path" = 0 ]; then
     fish) rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; line="fish_add_path $PREFIX" ;;
     *) rc="$HOME/.profile"; line="export PATH=\"$PREFIX:\$PATH\"" ;;
     esac
-    warn "$PREFIX is not on your PATH yet"
-    if ask "add it to $rc?"; then
-        mkdir -p "$(dirname "$rc")"
-        printf '\n# added by the lazy installer\n%s\n' "$line" >>"$rc"
-        info "added to $rc — open a new shell (or run: $line)"
+    if [ -f "$rc" ] && grep -qxF "$line" "$rc"; then
+        # Already in the rc file, just not in this shell (e.g. ssh host cmd).
+        info "$rc already adds $PREFIX to your PATH — open a new shell to use lazy"
     else
-        info "add this line to $rc yourself:"
-        printf '      %s\n' "$line"
+        warn "$PREFIX is not on your PATH yet"
+        if ask "add it to $rc?"; then
+            mkdir -p "$(dirname "$rc")"
+            printf '\n# added by the lazy installer\n%s\n' "$line" >>"$rc"
+            info "added to $rc — open a new shell (or run: $line)"
+        else
+            info "add this line to $rc yourself:"
+            printf '      %s\n' "$line"
+        fi
     fi
 fi
 
