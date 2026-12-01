@@ -587,9 +587,8 @@ impl Server {
         }
         fs::rename(&self.sock, &target).map_err(|e| format!("rename failed: {e}"))?;
         let _ = fs::rename(paths::log_file(&self.name), paths::log_file(new));
-        if let Ok(old) = paths::lock_path(&self.name) {
-            let _ = fs::remove_file(old);
-        }
+        // The old lock file stays: removing it would let two processes lock
+        // two different files for the same name. Dropping it just unlocks.
         self.lock = new_lock;
         self.sock = target;
         self.name = new.to_string();
@@ -684,10 +683,9 @@ impl Server {
         for p in self.panes.values_mut() {
             p.hangup();
         }
+        // Remove the socket while still holding the lock; the lock file
+        // itself stays (see `paths::lock_path`) and unlocks when we exit.
         let _ = fs::remove_file(&self.sock);
-        if let Ok(p) = paths::lock_path(&self.name) {
-            let _ = fs::remove_file(p);
-        }
         // Give writer threads a moment to flush the goodbye.
         std::thread::sleep(Duration::from_millis(50));
         eprintln!("[{}] server '{}' exiting", sys::strftime(sys::now(), "%F %T"), self.name);

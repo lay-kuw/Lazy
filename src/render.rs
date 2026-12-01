@@ -125,8 +125,14 @@ pub struct Frame {
     pub cursor: Option<Cursor>,
 }
 
+/// Columns `c` takes when drawn. Matches what [`Frame::text`] draws: a tab
+/// is one space, other control characters are dropped.
 pub fn char_width(c: char) -> u16 {
-    UnicodeWidthChar::width(c).unwrap_or(0) as u16
+    match c {
+        '\t' => 1,
+        c if c.is_control() => 0,
+        c => UnicodeWidthChar::width(c).unwrap_or(0) as u16,
+    }
 }
 
 pub fn str_width(s: &str) -> u16 {
@@ -258,8 +264,10 @@ impl Frame {
         if x >= self.w || y >= self.h {
             return 0;
         }
+        // Never store control characters: they would reach the terminal.
+        let ch = if ch == '\t' { ' ' } else { ch };
         let cw = char_width(ch);
-        if cw == 0 {
+        if cw == 0 || ch.is_control() {
             return 0;
         }
         // Overwriting half of a wide char: blank the other half.
@@ -611,6 +619,14 @@ mod tests {
         let end = f.text(0, 0, "aあい", Style::default(), 3);
         assert_eq!(end, 3);
         assert_eq!(f.get(2, 0).ch, SPACER);
+    }
+
+    #[test]
+    fn tabs_measure_as_they_draw() {
+        let s = "a\tb\nc";
+        let mut f = Frame::new(10, 1);
+        assert_eq!(f.text(0, 0, s, Style::default(), 10), str_width(s));
+        assert_eq!(str_width(&truncate("a\tbcdef", 4)), 4);
     }
 
     #[test]

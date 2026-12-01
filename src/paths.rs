@@ -69,7 +69,8 @@ pub fn socket_path(name: &str) -> io::Result<PathBuf> {
 }
 
 /// Held (flock) by the server that owns the name, so two servers can never
-/// claim the same session name at once.
+/// claim the same session name at once. Lock files are never deleted: a
+/// process could otherwise lock a file that was just replaced by a new one.
 pub fn lock_path(name: &str) -> io::Result<PathBuf> {
     Ok(runtime_dir()?.join(format!("{name}.lock")))
 }
