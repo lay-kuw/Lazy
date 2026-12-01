@@ -196,6 +196,8 @@ pub struct Server {
     pub stats: Stats,
     /// Last scrollback search and its direction (for n / N).
     pub search: Option<(alacritty_terminal::term::search::RegexSearch, alacritty_terminal::index::Direction)>,
+    /// Where the last search landed (pane, first and last cell), highlighted.
+    pub search_hit: Option<(PaneId, alacritty_terminal::index::Point, alacritty_terminal::index::Point)>,
     /// Clickable parts of the popup drawn in the last frame.
     pub popup_hits: std::cell::RefCell<Vec<(Rect, PopupHit)>>,
 }
@@ -286,6 +288,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         last_minute: 0,
         stats: Stats::default(),
         search: None,
+        search_hit: None,
         popup_hits: std::cell::RefCell::new(Vec::new()),
         cfg,
     };
@@ -1025,6 +1028,7 @@ impl Server {
             p.term.selection = None;
             p.term.scroll_display(Scroll::Bottom);
         }
+        self.search_hit = None;
         self.mode = Mode::Normal;
         self.dirty = true;
     }
@@ -1233,8 +1237,9 @@ impl Server {
             }
             PromptKind::Search { up } => {
                 use alacritty_terminal::index::Direction;
-                let re = alacritty_terminal::term::search::RegexSearch::new(&text)
-                    .map_err(|_| "that search doesn't work as a pattern".to_string())?;
+                // Plain text, not a regex: `(`, `.` and friends mean themselves.
+                let re = alacritty_terminal::term::search::RegexSearch::new(&literal(&text))
+                    .map_err(|_| "that search doesn't work".to_string())?;
                 self.search = Some((re, if up { Direction::Left } else { Direction::Right }));
                 self.mode = Mode::Scroll;
                 if !self.search_step(false) {
@@ -1255,17 +1260,19 @@ impl Server {
         Ok(())
     }
 
-    /// Jump to the next match of the last search (`reverse`: the other way),
-    /// selecting it. Returns false when there is none.
+    /// Jump to the next match of the last search (`reverse`: the other way)
+    /// and highlight it. Returns false when there is none; tells the user
+    /// when the search wrapped around.
     pub fn search_step(&mut self, reverse: bool) -> bool {
         use alacritty_terminal::index::{Boundary, Direction, Side};
-        use alacritty_terminal::selection::{Selection, SelectionType};
         let Some((mut re, dir)) = self.search.take() else { return false };
         let dir2 = match (dir, reverse) {
             (d, false) => d,
             (Direction::Left, true) => Direction::Right,
             (Direction::Right, true) => Direction::Left,
         };
+        let id = self.tab().active;
+        let mut wrapped = false;
         let found = match self.active_pane_mut() {
             Some(p) => {
                 let t = &mut p.term;
@@ -1275,28 +1282,47 @@ impl Server {
                     Direction::Left => cur.sub(t, Boundary::Grid, 1),
                     Direction::Right => cur.add(t, Boundary::Grid, 1),
                 };
-                match t.search_next(&mut re, origin, dir2, Side::Left, None) {
-                    Some(m) => {
-                        let (start, end) = (*m.start(), *m.end());
-                        let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
-                        sel.update(end, Side::Right);
-                        t.selection = Some(sel);
-                        t.vi_goto_point(start);
-                        true
-                    }
-                    None => false,
-                }
+                t.search_next(&mut re, origin, dir2, Side::Left, None).map(|m| {
+                    let (start, end) = (*m.start(), *m.end());
+                    wrapped = match dir2 {
+                        Direction::Left => start > cur,
+                        Direction::Right => start < cur,
+                    };
+                    // Drop any selection first, or moving would stretch it.
+                    t.selection = None;
+                    t.vi_goto_point(start);
+                    (start, end)
+                })
             }
-            None => false,
+            None => None,
         };
         self.search = Some((re, dir));
+        self.search_hit = found.map(|(a, b)| (id, a, b));
+        if wrapped {
+            self.toast(match dir2 {
+                Direction::Left => "reached the top, continuing from the bottom",
+                Direction::Right => "reached the bottom, continuing from the top",
+            });
+        }
         self.dirty = true;
-        found
+        found.is_some()
     }
 
     pub fn switch_client(&mut self, client: ClientId, name: String) {
         self.send_to(client, ServerMsg::Switch(name));
     }
+}
+
+/// `text` as a regex that matches exactly that text.
+fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn remap(n: Node, ids: &HashMap<PaneId, PaneId>) -> Node {
@@ -1350,5 +1376,13 @@ mod tests {
         assert_eq!(super::base64(b"fo"), "Zm8=");
         assert_eq!(super::base64(b"foo"), "Zm9v");
         assert_eq!(super::base64("あ".as_bytes()), "44GC");
+    }
+
+    #[test]
+    fn search_text_is_literal() {
+        assert_eq!(super::literal("a.b(c)"), "a\\.b\\(c\\)");
+        for t in ["line-1(", "[x]", "a.*b", "日本語", "$HOME", "C:\\dir"] {
+            assert!(alacritty_terminal::term::search::RegexSearch::new(&super::literal(t)).is_ok(), "{t}");
+        }
     }
 }

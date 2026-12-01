@@ -111,7 +111,7 @@ Press the **prefix** (`Ctrl+a`) and a popup shows what you can do:
 
 **🐭 Mouse**: click a pane or tab to focus it, click the logo or hint to open the menu, drag borders to resize, drag to select and copy, double-click for a word, wheel to scroll back. Hold Shift to select inside apps that use the mouse themselves.
 
-**📜 Scroll & copy mode** (`Ctrl+a [`): `↑↓` / `jk` move, `PgUp` / `PgDn`, `g` / `G` top / bottom, `/` search up, `?` search down, `n` / `N` next / previous match, `v` select, `V` select lines, `y` copy, `q` leave.
+**📜 Scroll & copy mode** (`Ctrl+a [`): `↑↓` / `jk` move, `PgUp` / `PgDn`, `g` / `G` top / bottom, `/` search up, `?` search down (plain text; lowercase ignores case), `n` / `N` next / previous match, `v` select, `V` select lines, `y` copy, `q` leave.
 
 > **Note — copying**
 > Copies go to your clipboard with the OSC 52 escape sequence, so they work over SSH — as long as your terminal supports OSC 52 (iTerm2, kitty, WezTerm, Ghostty, Alacritty and Windows Terminal do).

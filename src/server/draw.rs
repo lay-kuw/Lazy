@@ -39,7 +39,14 @@ fn map_color(c: AnsiColor) -> (Color, bool) {
     }
 }
 
-fn draw_pane(f: &mut Frame, p: &Pane, area: Rect, show_cursor: bool) -> Option<Cursor> {
+/// `hit`: a search match to paint in its own colors.
+fn draw_pane(
+    f: &mut Frame,
+    p: &Pane,
+    area: Rect,
+    show_cursor: bool,
+    hit: Option<(alacritty_terminal::index::Point, alacritty_terminal::index::Point, Style)>,
+) -> Option<Cursor> {
     let content = p.term.renderable_content();
     let off = content.display_offset as i32;
     let sel = content.selection;
@@ -94,7 +101,13 @@ fn draw_pane(f: &mut Frame, p: &Pane, area: Rect, show_cursor: bool) -> Option<C
             ch = ' ';
         }
         let extra = cell.zerowidth().map(|z| Arc::<str>::from(z.iter().collect::<String>()));
-        let style = Style { fg, bg, attrs };
+        let mut style = Style { fg, bg, attrs };
+        if let Some((a, b, hs)) = hit
+            && pt >= a
+            && pt <= b
+        {
+            style = Style { attrs: attrs & !attr::REVERSE | attr::BOLD, ..hs };
+        }
         if f.put_cell(area.x + vx, area.y + vy as u16, ch, extra, style) == 0 {
             f.put(area.x + vx, area.y + vy as u16, ' ', style);
         }
@@ -230,7 +243,11 @@ impl Server {
         for (id, r) in &rects {
             let Some(p) = self.panes.get(id) else { continue };
             let inner = if framed { r.inner(1) } else { *r };
-            let c = draw_pane(&mut f, p, inner, *id == active && !popup_open);
+            let hit = self
+                .search_hit
+                .filter(|(pid, ..)| pid == id)
+                .map(|(_, a, b)| (a, b, Style::new(self.res.theme.selected_fg, self.res.theme.accent3)));
+            let c = draw_pane(&mut f, p, inner, *id == active && !popup_open, hit);
             if *id == active {
                 cursor = c;
             } else if self.cfg.ui.dim_inactive && rects.len() > 1 {
