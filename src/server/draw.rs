@@ -156,40 +156,13 @@ impl Server {
         self.cfg.status_bar.style == "badges"
     }
 
-    /// Position-based color along the theme's rainbow, so neighbouring
-    /// frames flow into each other.
+    /// Position-based color along the theme's rainbow (see [`Theme::gradient`]).
     fn gradient(&self, x: u16, y: u16) -> Color {
-        let stops: Vec<(u8, u8, u8)> = self
-            .res
-            .theme
-            .rainbow
-            .iter()
-            .filter_map(|c| match c {
-                Color::Rgb(r, g, b) => Some((*r, *g, *b)),
-                _ => None,
-            })
-            .collect();
-        if stops.len() < 2 {
-            return self.res.theme.border_active;
-        }
-        let span = (self.cols as f32 + 2.0 * self.rows as f32).max(1.0);
-        let t = ((x as f32 + 2.0 * y as f32) / span).clamp(0.0, 1.0) * (stops.len() - 1) as f32;
-        let i = (t.floor() as usize).min(stops.len() - 2);
-        let k = t - i as f32;
-        let (a, b) = (stops[i], stops[i + 1]);
-        let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * k).round() as u8;
-        Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
+        self.res.theme.gradient(x, y, self.cols, self.rows)
     }
 
-    /// A color pulled towards the theme background (for inactive frames).
     fn dimmed(&self, c: Color) -> Color {
-        match (c, self.res.theme.bg) {
-            (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {
-                let m = |p: u8, q: u8| ((p as u16 * 45 + q as u16 * 55) / 100) as u8;
-                Color::Rgb(m(r, br), m(g, bg), m(b, bb))
-            }
-            _ => c,
-        }
+        self.res.theme.dimmed(c)
     }
 
     /// Recolor border cells with the gradient (colorful themes).

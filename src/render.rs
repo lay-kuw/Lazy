@@ -347,6 +347,28 @@ impl Frame {
         }
     }
 
+    /// Recolor the border cells of `r` (as drawn by [`Frame::draw_box`]).
+    pub fn paint_box(&mut self, r: Rect, color: impl Fn(u16, u16) -> Color) {
+        if r.w < 2 || r.h < 2 {
+            return;
+        }
+        let (x0, y0, x1, y1) = (r.x, r.y, r.right() - 1, r.bottom() - 1);
+        let mut paint = |x: u16, y: u16| {
+            let c = color(x, y);
+            if let Some(cell) = self.get_mut(x, y) {
+                cell.style.fg = c;
+            }
+        };
+        for x in x0..=x1 {
+            paint(x, y0);
+            paint(x, y1);
+        }
+        for y in y0 + 1..y1 {
+            paint(x0, y);
+            paint(x1, y);
+        }
+    }
+
     /// Copy `src` into this frame at the top-left, clipping what doesn't fit.
     pub fn blit(&mut self, src: &Frame) {
         for y in 0..src.h.min(self.h) {

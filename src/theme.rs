@@ -214,12 +214,47 @@ impl Theme {
             "tokyo-neon" => Palette { bg: 0x0f0a1e, fg: 0xf2e9ff, muted: 0x7a6a9c, accent: 0xff2a6d, accent2: 0x05d9e8, accent3: 0x3df5a7,
                 border: 0x3a2c5c, tab_fg: 0xb8a9d9, status_fg: 0xd9ccf5, warning: 0xffb86c,
                 rainbow: &[0xff2a6d, 0x05d9e8, 0xd300c5, 0x3df5a7, 0xfcee0a], colorful: true },
-            "cyber-city" => Palette { bg: 0x0b0f14, fg: 0xe6edf3, muted: 0x5c6f82, accent: 0xfcee0a, accent2: 0x00f0ff, accent3: 0xff2e88,
-                border: 0x26333f, tab_fg: 0x9fb3c8, status_fg: 0xc5d4e3, warning: 0xff5c5c,
-                rainbow: &[0xfcee0a, 0x00f0ff, 0xff2e88, 0x7cff4f, 0xb967ff], colorful: true },
+            "cyber-city" => Palette { bg: 0x0a1622, fg: 0xe8fbff, muted: 0x5f7f92, accent: 0x7ff5ff, accent2: 0xff5fae, accent3: 0xfcee0a,
+                border: 0x24414f, tab_fg: 0xa3d8e6, status_fg: 0xc8f2fa, warning: 0xff5c7a,
+                rainbow: &[0x9ff9ff, 0x5ce8ff, 0x7fb8ff, 0xff5fae, 0x7ff5ff], colorful: true },
             _ => return None,
         };
         Some(from_palette(&name, p))
+    }
+
+    /// Position-based color along the rainbow, for colorful frames: a
+    /// diagonal sweep over a `w`×`h` screen, so neighbouring frames flow
+    /// into each other.
+    pub fn gradient(&self, x: u16, y: u16, w: u16, h: u16) -> Color {
+        let stops: Vec<(u8, u8, u8)> = self
+            .rainbow
+            .iter()
+            .filter_map(|c| match c {
+                Color::Rgb(r, g, b) => Some((*r, *g, *b)),
+                _ => None,
+            })
+            .collect();
+        if stops.len() < 2 {
+            return self.border_active;
+        }
+        let span = (w as f32 + 2.0 * h as f32).max(1.0);
+        let t = ((x as f32 + 2.0 * y as f32) / span).clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+        let i = (t.floor() as usize).min(stops.len() - 2);
+        let k = t - i as f32;
+        let (a, b) = (stops[i], stops[i + 1]);
+        let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * k).round() as u8;
+        Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
+    }
+
+    /// A color pulled towards the background (for inactive frames).
+    pub fn dimmed(&self, c: Color) -> Color {
+        match (c, self.bg) {
+            (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {
+                let m = |p: u8, q: u8| ((p as u16 * 45 + q as u16 * 55) / 100) as u8;
+                Color::Rgb(m(r, br), m(g, bg), m(b, bb))
+            }
+            _ => c,
+        }
     }
 
     /// Apply a `key = "color"` override. Returns false for unknown keys.

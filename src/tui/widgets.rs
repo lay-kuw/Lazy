@@ -269,6 +269,16 @@ pub fn layout_picker(
     hits
 }
 
+/// A card's frame: the accent color, or the gradient for colorful themes.
+pub fn card_box(f: &mut Frame, res: &Resolved, r: Rect) {
+    let th = &res.theme;
+    f.draw_box(r, &res.border, Style::new(th.accent, th.menu_bg));
+    if th.colorful {
+        let (w, h) = (f.w, f.h);
+        f.paint_box(r, |x, y| th.gradient(x, y, w, h));
+    }
+}
+
 /// A miniature lazy screen showing the theme, borders, icons and bar.
 pub fn preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     let th = &res.theme;
@@ -295,14 +305,16 @@ pub fn preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
         let c = Rect::new(main.x + left_w, main.y, main.w - left_w, main.h);
         f.draw_box(a, &b, Style::fg(th.border_active));
         f.draw_box(c, &b, Style::fg(th.border_inactive));
+        // Colorful themes: the same gradient frames as in a session, swept
+        // over this little screen.
+        let g = |x: u16, y: u16| th.gradient(x - r.x, y - r.y, r.w, r.h);
+        if th.colorful {
+            f.paint_box(a, g);
+            f.paint_box(c, |x, y| th.dimmed(g(x, y)));
+        }
+        let badge = if th.colorful { g(a.x + 2, a.y) } else { th.border_active };
         let icon = |i: usize| ic.pane_icons.get(i).copied().unwrap_or("·");
-        f.text(
-            a.x + 2,
-            a.y,
-            &format!(" {} ", icon(0)),
-            Style::new(th.tab_active_fg, th.border_active).bold(),
-            a.right() - 1,
-        );
+        f.text(a.x + 2, a.y, &format!(" {} ", icon(0)), Style::new(th.tab_active_fg, badge).bold(), a.right() - 1);
         f.text(c.x + 2, c.y, &format!(" {} ", icon(1)), Style::fg(th.muted), c.right() - 1);
         f.text(a.x + 2, a.y + 1, "~ ❯ echo hi", text, a.right() - 1);
         f.text(a.x + 2, a.y + 2, "hi", text, a.right() - 1);
@@ -526,7 +538,7 @@ pub fn message_box(f: &mut Frame, res: &Resolved, title: &str, lines: &[&str]) {
     let r = Rect::new(0, 0, f.w, f.h.saturating_sub(1)).centered(w, h);
     f.shadow(r, crate::render::mix(th.bg, crate::render::Color::Rgb(0, 0, 0), 0.6));
     f.fill(r, Style::new(th.menu_fg, th.menu_bg));
-    f.draw_box(r, &res.border, Style::new(th.accent, th.menu_bg));
+    card_box(f, res, r);
     f.text(r.x + 2, r.y, &format!(" {title} "), Style::new(th.accent, th.menu_bg).bold(), r.right());
     for (i, l) in lines.iter().enumerate() {
         let st = if i == 0 { Style::new(th.menu_fg, th.menu_bg).bold() } else { Style::new(th.muted, th.menu_bg) };
@@ -541,7 +553,7 @@ pub fn prompt(f: &mut Frame, res: &Resolved, title: &str, input: &TextInput, err
     let r = Rect::new(0, 0, f.w, f.h.saturating_sub(1)).centered(w, h);
     f.shadow(r, crate::render::mix(th.bg, crate::render::Color::Rgb(0, 0, 0), 0.6));
     f.fill(r, Style::new(th.menu_fg, th.menu_bg));
-    f.draw_box(r, &res.border, Style::new(th.accent, th.menu_bg));
+    card_box(f, res, r);
     f.text(r.x + 2, r.y, &format!(" {title} "), Style::new(th.accent, th.menu_bg).bold(), r.right());
     let field = Rect::new(r.x + 2, r.y + 2, r.w.saturating_sub(4), 1);
     f.cursor = input_field(f, res, field, input, true, "");

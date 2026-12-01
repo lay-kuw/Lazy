@@ -538,7 +538,7 @@ impl App {
         let more = if self.sessions.len() > 5 { 1 } else { 0 };
         let h = 2 + MAIN_ITEMS as u16 + 1 + if shown > 0 { 1 + shown + more } else { 1 };
         let card = self.card(f, 58, h + 2);
-        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        widgets::card_box(f, res, card);
         let inner = Rect::new(card.x + 3, card.y + 1, card.w.saturating_sub(6), card.h.saturating_sub(2));
         let mut y = self.header(f, res, inner);
 
@@ -603,7 +603,7 @@ impl App {
         let th = &res.theme;
         let rows = (self.sessions.len() as u16).clamp(1, 12);
         let card = self.card(f, 62, rows + 8);
-        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        widgets::card_box(f, res, card);
         f.text(card.x + 2, card.y, &format!(" {title} "), Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(4));
         if self.sessions.is_empty() {
@@ -630,7 +630,7 @@ impl App {
     fn draw_new(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
         let th = &res.theme;
         let card = self.card(f, 72, 20);
-        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        widgets::card_box(f, res, card);
         f.text(card.x + 2, card.y, " Create a new session ", Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
         let fm = &self.form;
@@ -700,7 +700,7 @@ impl App {
         let th = &res.theme;
         let n = self.settings.len();
         let card = self.card(f, 74, n as u16 + 16);
-        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        widgets::card_box(f, res, card);
         let title = if self.settings_dirty { " Settings  • unsaved " } else { " Settings " };
         f.text(card.x + 2, card.y, title, Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
@@ -766,7 +766,7 @@ impl App {
     fn draw_keys(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
         let th = &res.theme;
         let card = self.card(f, 60, self.binds.len() as u16 + 6);
-        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        widgets::card_box(f, res, card);
         f.text(card.x + 2, card.y, " Shortcuts ", Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(4));
         let visible = (inner.h as usize).max(1);
@@ -790,7 +790,7 @@ impl App {
         let st = &self.status;
         let rows = st.modules.len() + STATUS_HEAD;
         let card = self.card(f, 64, rows as u16 + 8);
-        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        widgets::card_box(f, res, card);
         f.text(card.x + 2, card.y, " Status bar ", Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(4));
         // Rows that fit, scrolled to keep the selection visible; 3 lines for the preview.
@@ -844,7 +844,7 @@ impl App {
     fn draw_ssh(&self, f: &mut Frame, res: &Resolved) -> Vec<(&'static str, &'static str)> {
         let th = &res.theme;
         let card = self.card(f, 76, 24);
-        f.draw_box(card, &res.border, Style::new(th.accent, th.menu_bg));
+        widgets::card_box(f, res, card);
         f.text(card.x + 2, card.y, " SSH autostart ", Style::new(th.accent, th.menu_bg).bold(), card.right());
         let inner = Rect::new(card.x + 3, card.y + 2, card.w.saturating_sub(6), card.h.saturating_sub(3));
         let normal = Style::new(th.menu_fg, th.menu_bg);
