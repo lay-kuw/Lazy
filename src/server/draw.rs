@@ -959,12 +959,15 @@ impl Server {
             lines.push((k.to_string(), a.describe()));
         }
         lines.push((String::new(), String::new()));
+        lines.push((String::new(), "Anytime".into()));
+        lines.push(("Ctrl+/".into(), "search the scrollback".into()));
+        lines.push((String::new(), String::new()));
         lines.push((String::new(), "Scroll mode".into()));
         for (k, d) in [
             ("↑↓ / j k", "move"),
             ("PgUp PgDn", "page"),
             ("g / G", "top / bottom"),
-            ("/ ?", "search up / down"),
+            ("/ ? Ctrl+/", "search up / down"),
             ("n / N", "next / previous match"),
             ("v / V", "select / select lines"),
             ("y / Enter", "copy & leave"),

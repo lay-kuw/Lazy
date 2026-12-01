@@ -77,6 +77,8 @@ pub enum PromptKind {
     /// Search the scrollback (`up`: towards older lines).
     Search {
         up: bool,
+        /// Opened straight from the shell (Ctrl+/): cancelling leaves scroll mode too.
+        direct: bool,
     },
 }
 
@@ -1020,6 +1022,23 @@ impl Server {
         }
     }
 
+    /// Enter scroll mode and open the search box (`direct`: from the shell).
+    pub fn open_search(&mut self, client: ClientId, up: bool, direct: bool) {
+        let Some(p) = self.active_pane_mut() else { return };
+        if !p.term.mode().contains(alacritty_terminal::term::TermMode::VI) {
+            p.term.toggle_vi_mode();
+        }
+        self.mode = Mode::Prompt(Prompt {
+            kind: PromptKind::Search { up, direct },
+            title: if up { "Search ↑".into() } else { "Search ↓".into() },
+            input: String::new(),
+            cursor: 0,
+            error: None,
+        });
+        self.mode_client = Some(client);
+        self.dirty = true;
+    }
+
     pub fn exit_scroll(&mut self) {
         if let Some(p) = self.active_pane_mut() {
             if p.term.mode().contains(alacritty_terminal::term::TermMode::VI) {
@@ -1235,7 +1254,7 @@ impl Server {
                 self.rename_session(&text)?;
                 self.toast(format!("session renamed to '{text}' ✿"));
             }
-            PromptKind::Search { up } => {
+            PromptKind::Search { up, .. } => {
                 use alacritty_terminal::index::Direction;
                 // Plain text, not a regex: `(`, `.` and friends mean themselves.
                 let re = alacritty_terminal::term::search::RegexSearch::new(&literal(&text))

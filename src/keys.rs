@@ -29,7 +29,21 @@ impl Combo {
             code = KeyCode::Tab;
             mods |= KeyModifiers::SHIFT;
         }
-        Combo { code, mods }
+        Combo { code, mods }.normalized()
+    }
+
+    /// Terminals send Ctrl+/, Ctrl+_ and Ctrl+7 as the same byte, which
+    /// arrives as Ctrl+7; treat them all as Ctrl+/.
+    fn normalized(mut self) -> Combo {
+        if self.mods == KeyModifiers::CONTROL && matches!(self.code, KeyCode::Char('7' | '_')) {
+            self.code = KeyCode::Char('/');
+        }
+        self
+    }
+
+    /// The key that opens scrollback search from anywhere.
+    pub fn search() -> Combo {
+        Combo { code: KeyCode::Char('/'), mods: KeyModifiers::CONTROL }
     }
 
     pub fn parse(s: &str) -> Result<Combo, String> {
@@ -103,7 +117,7 @@ impl Combo {
         if let KeyCode::Char(_) = code {
             mods.remove(KeyModifiers::SHIFT);
         }
-        Ok(Combo { code, mods })
+        Ok(Combo { code, mods }.normalized())
     }
 }
 
@@ -656,6 +670,16 @@ mod tests {
 
     fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, mods)
+    }
+
+    #[test]
+    fn ctrl_slash_is_one_key() {
+        let ev = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        for c in ['7', '_', '/'] {
+            assert_eq!(Combo::from_event(&ev(c)), Combo::search());
+        }
+        assert_eq!(Combo::parse("Ctrl+/").unwrap(), Combo::search());
+        assert_eq!(Combo::search().to_string(), "Ctrl+/");
     }
 
     #[test]

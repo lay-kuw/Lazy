@@ -43,7 +43,7 @@
 - **🍬 Twelve themes**: soft single-color sakura, lavender, sky and gray, plus colorful candy, rainbow, sunset, aurora, cafe, tokyo-night, tokyo-neon and cyber-city, which paint every pane frame with a gradient
 - **♡ Your own symbol**: flower ✿, heart ♥, star ★, sparkle ✦, music ♪, moon ☾, diamond ◆ or shape ● becomes the logo and the pane icons. With a Nerd Font they turn into cute icons
 - **🌈 Three status bars**: simple, badges, or deluxe (a filled powerline bar). Tick the items you like: directory, git branch, running program, CPU, memory, battery, time and more
-- **🔍 Scroll, search & copy**: scroll back with the wheel or `Ctrl+a [`, search with `/`, select with the mouse or `v`, copy with `y` (OSC 52, works over SSH)
+- **🔍 Scroll, search & copy**: scroll back with the wheel or `Ctrl+a [`, search with `Ctrl+/`, select with the mouse or `v`, copy with `y` (OSC 52, works over SSH)
 - **🫧 Floating popups**: menus float over a softly dimmed screen with a little shadow, and inactive panes can fade a bit so you always know where you are
 - **🇯🇵 Japanese friendly**: full-width characters, combining marks and emoji line up properly
 - **⚡ Light**: one small static binary, no tmux, no runtime, no Rust needed to install
@@ -110,6 +110,8 @@ Press the **prefix** (`Ctrl+a`) and a popup shows what you can do:
 > Terminals send Option as Alt only when you turn it on: Terminal.app *Use Option as Meta key*, iTerm2 *Option key: Esc+*, Ghostty `macos-option-as-alt = true`, kitty `macos_option_as_alt yes`, Alacritty `option_as_alt = "Both"`. Or just bind the characters Option types (like `†`) in **Shortcuts**.
 
 **🐭 Mouse**: click a pane or tab to focus it, click the logo or hint to open the menu, drag borders to resize, drag to select and copy, double-click for a word, wheel to scroll back. Hold Shift to select inside apps that use the mouse themselves.
+
+**🔍 Search**: press `Ctrl+/` anytime and a search box pops up. Type, press `Enter`, then `n` / `N` jump between matches; `Esc` takes you back.
 
 **📜 Scroll & copy mode** (`Ctrl+a [`): `↑↓` / `jk` move, `PgUp` / `PgDn`, `g` / `G` top / bottom, `/` search up, `?` search down (plain text; lowercase ignores case), `n` / `N` next / previous match, `v` select, `V` select lines, `y` copy, `q` leave.
 

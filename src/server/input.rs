@@ -144,6 +144,10 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
     srv.dirty = true;
     match mode {
         Mode::Normal => {
+            if combo == Combo::search() {
+                srv.open_search(client, true, true);
+                return;
+            }
             let km = &srv.res.keymap;
             if km.direct {
                 if let Some(a) = km.lookup(&combo) {
@@ -276,6 +280,7 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
         }
         Mode::Prompt(mut p) => match k.code {
             // Leaving a search box goes back to scrolling.
+            KeyCode::Esc if matches!(p.kind, PromptKind::Search { direct: true, .. }) => srv.exit_scroll(),
             KeyCode::Esc if matches!(p.kind, PromptKind::Search { .. }) => srv.mode = Mode::Scroll,
             KeyCode::Esc => {}
             KeyCode::Enter => {
@@ -387,15 +392,11 @@ fn scroll_key(srv: &mut Server, client: ClientId, k: &KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     match k.code {
         KeyCode::Char(c @ ('/' | '?')) => {
-            let up = c == '/';
-            srv.mode = Mode::Prompt(Prompt {
-                kind: PromptKind::Search { up },
-                title: if up { "Search ↑".into() } else { "Search ↓".into() },
-                input: String::new(),
-                cursor: 0,
-                error: None,
-            });
-            srv.dirty = true;
+            srv.open_search(client, c == '/', false);
+            return;
+        }
+        _ if Combo::from_event(k) == Combo::search() => {
+            srv.open_search(client, true, false);
             return;
         }
         KeyCode::Char(c @ ('n' | 'N')) => {
