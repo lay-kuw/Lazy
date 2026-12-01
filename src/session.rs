@@ -56,7 +56,9 @@ fn request(path: &Path, req: &Request) -> io::Result<Response> {
     ipc::recv(&mut s)
 }
 
-fn socket_of(name: &str) -> Result<PathBuf, String> {
+/// The socket path for `name`, refusing names whose path would be too long
+/// to connect to.
+pub fn socket_of(name: &str) -> Result<PathBuf, String> {
     let p = paths::socket_path(name).map_err(|e| format!("cannot use the runtime directory: {e}"))?;
     // sun_path is 104 bytes on macOS, 108 on Linux.
     if p.as_os_str().len() >= 100 {
@@ -77,11 +79,24 @@ fn info_at(path: &Path) -> Option<SessionInfo> {
         Ok(Response::Info(i)) => Some(i),
         Ok(_) => None,
         Err(e) => {
-            // Nobody listening: a server that died. Clean up its socket.
-            if matches!(e.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound) {
-                let _ = fs::remove_file(path);
+            // Nobody listening: maybe a server that died. Only remove its
+            // socket while holding the name's lock, so a server starting
+            // right now (which binds only with the lock held) is never hit.
+            if e.kind() == io::ErrorKind::ConnectionRefused {
+                remove_stale(path);
             }
             None
+        }
+    }
+}
+
+fn remove_stale(sock: &Path) {
+    let Some(name) = sock.file_stem().and_then(|s| s.to_str()) else { return };
+    let Ok(lock) = paths::lock_path(name) else { return };
+    if let Ok(_held) = crate::sys::try_lock(&lock) {
+        // Still refused with the lock in hand: nobody can be serving it.
+        if UnixStream::connect(sock).is_err() {
+            let _ = fs::remove_file(sock);
         }
     }
 }

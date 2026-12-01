@@ -214,6 +214,8 @@ pub struct Keys {
     pub prefix: String,
     pub prefix_bindings: BTreeMap<String, String>,
     pub direct_bindings: BTreeMap<String, String>,
+    /// Opens scrollback search without the prefix; "none" turns it off.
+    pub search: String,
 }
 
 impl Default for Keys {
@@ -223,6 +225,7 @@ impl Default for Keys {
             prefix: "Ctrl+a".into(),
             prefix_bindings: BTreeMap::new(),
             direct_bindings: BTreeMap::new(),
+            search: "Ctrl+/".into(),
         }
     }
 }
@@ -376,6 +379,17 @@ impl Config {
             }
         }
 
+        let search = match self.keys.search.trim() {
+            "" | "none" | "unbind" => None,
+            k => match Combo::parse(k) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    errors.push(format!("[keys] search: {e}"));
+                    None
+                }
+            },
+        };
+
         let mut names = std::collections::HashSet::new();
         for l in &self.layouts {
             if l.name.trim().is_empty() {
@@ -403,7 +417,7 @@ impl Config {
             icons.logo = logo;
             icons.pane_icons = pane_icons;
         }
-        Ok(Resolved { theme, icons, border, keymap: Keymap { direct, prefix, bindings } })
+        Ok(Resolved { theme, icons, border, keymap: Keymap { direct, prefix, bindings, search } })
     }
 
     /// Resolve, falling back to defaults piece by piece on error.
@@ -492,6 +506,7 @@ const ACTION_NAMES: &[&str] = &[
     "help",
     "send-prefix",
     "reload-config",
+    "search",
     "none",
 ];
 

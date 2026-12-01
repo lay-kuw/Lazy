@@ -88,12 +88,15 @@ text = ""
 # direct: shortcuts like Alt+t work right away, no prefix.
 style = "prefix"
 prefix = "Ctrl+a"
+# Opens scrollback search right away, in both styles. "none" turns it off
+# (then Ctrl+/ reaches the shell, where it is undo).
+search = "Ctrl+/"
 
 # Change or add keys pressed after the prefix. Use "none" to unbind.
 # Actions: new-pane, split-right, split-down, close-pane, focus-left/right/up/down,
 # focus-next, resize-left/right/up/down, resize-mode, zoom, new-tab, close-tab,
 # next-tab, prev-tab, go-to-tab-1..9, rename-tab, rename-session, scroll-mode,
-# sessions, detach, kill-session, help, send-prefix, reload-config
+# sessions, detach, kill-session, help, send-prefix, reload-config, search
 [keys.prefix_bindings]
 # "v" = "split-right"
 # "s" = "split-down"

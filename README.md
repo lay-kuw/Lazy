@@ -111,7 +111,7 @@ Press the **prefix** (`Ctrl+a`) and a popup shows what you can do:
 
 **🐭 Mouse**: click a pane or tab to focus it, click the logo or hint to open the menu, drag borders to resize, drag to select and copy, double-click for a word, wheel to scroll back. Hold Shift to select inside apps that use the mouse themselves.
 
-**🔍 Search**: press `Ctrl+/` anytime, or `/` after scrolling back with the wheel, and a search box pops up. Type, press `Enter`, then `n` / `N` jump between matches; `Esc` takes you back.
+**🔍 Search**: press `Ctrl+/` anytime, or `/` after scrolling back with the wheel, and a search box pops up. Type, press `Enter`, then `n` / `N` jump between matches; `Esc` takes you back. Change or turn off the key with `keys.search`.
 
 **📜 Scroll & copy mode** (`Ctrl+a [`): `↑↓` / `jk` move, `PgUp` / `PgDn`, `g` / `G` top / bottom, `/` search up, `?` search down (plain text; lowercase ignores case), `n` / `N` next / previous match, `v` select, `V` select lines, `y` copy, `q` leave.
 
@@ -174,6 +174,7 @@ right = ["hints", "cwd", "git", "mem", "time"]
 [keys]
 style = "prefix"      # prefix | direct
 prefix = "Ctrl+a"
+search = "Ctrl+/"     # opens search anywhere; "none" leaves Ctrl+/ to your shell (undo)
 
 # A layout of your own ("vertical" = side by side)
 [[layouts]]

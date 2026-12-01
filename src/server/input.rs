@@ -118,6 +118,8 @@ fn send_key_to_pane(srv: &mut Server, k: &KeyEvent) {
             p.write(bytes);
         }
     }
+    // Back to the shell: an old search result has nothing to point at.
+    srv.search_hit = None;
     srv.dirty |= dirty;
 }
 
@@ -144,10 +146,6 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
     srv.dirty = true;
     match mode {
         Mode::Normal => {
-            if combo == Combo::search() {
-                srv.open_search(client, true, true);
-                return;
-            }
             // Looking back with the wheel: / and ? search instead of typing.
             let scrolled = srv.active_pane().is_some_and(|p| p.term.grid().display_offset() > 0);
             if scrolled && combo.mods.is_empty() && matches!(combo.code, KeyCode::Char('/' | '?')) {
@@ -163,6 +161,10 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
             } else if combo == km.prefix {
                 srv.mode = Mode::Prefix { sel: 0 };
                 srv.mode_client = Some(client);
+                return;
+            }
+            if km.search == Some(combo) {
+                srv.open_search(client, true, true);
                 return;
             }
             srv.dirty = false;
@@ -401,7 +403,7 @@ fn scroll_key(srv: &mut Server, client: ClientId, k: &KeyEvent) {
             srv.open_search(client, c == '/', false);
             return;
         }
-        _ if Combo::from_event(k) == Combo::search() => {
+        _ if srv.res.keymap.search == Some(Combo::from_event(k)) => {
             srv.open_search(client, true, false);
             return;
         }

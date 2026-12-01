@@ -216,9 +216,12 @@ impl Server {
         for (id, r) in &rects {
             let Some(p) = self.panes.get(id) else { continue };
             let inner = if framed { r.inner(1) } else { *r };
+            // Only while looking at results, never left behind in the shell.
+            let searching = matches!(&self.mode, Mode::Scroll)
+                || matches!(&self.mode, Mode::Prompt(p) if matches!(p.kind, super::PromptKind::Search { .. }));
             let hit = self
                 .search_hit
-                .filter(|(pid, ..)| pid == id)
+                .filter(|(pid, ..)| searching && pid == id)
                 .map(|(_, a, b)| (a, b, Style::new(self.res.theme.selected_fg, self.res.theme.accent3)));
             let c = draw_pane(&mut f, p, inner, *id == active && !popup_open, hit);
             if *id == active {
@@ -739,7 +742,13 @@ impl Server {
     fn popup(&self, f: &mut Frame, r: Rect, title: &str) -> Rect {
         let th = &self.res.theme;
         let bg = Style::new(th.menu_fg, th.menu_bg);
-        f.shadow(r, crate::render::mix(th.bg, Color::Rgb(0, 0, 0), 0.6));
+        // Keep the shadow off the status bar.
+        let clip = match self.status_row() {
+            Some(0) => Rect::new(0, 1, f.w, f.h.saturating_sub(1)),
+            Some(row) => Rect::new(0, 0, f.w, row),
+            None => f.area(),
+        };
+        f.shadow(r, crate::render::mix(th.bg, Color::Rgb(0, 0, 0), 0.6), clip);
         f.fill(r, bg);
         f.draw_box(r, &self.res.border, Style::new(th.accent, th.menu_bg));
         if !title.is_empty() {
@@ -932,15 +941,17 @@ impl Server {
             lines.push((k.to_string(), a.describe()));
         }
         lines.push((String::new(), String::new()));
-        lines.push((String::new(), "Anytime".into()));
-        lines.push(("Ctrl+/".into(), "search the scrollback".into()));
-        lines.push((String::new(), String::new()));
+        if let Some(k) = km.search {
+            lines.push((String::new(), "Anytime".into()));
+            lines.push((k.to_string(), "search the scrollback".into()));
+            lines.push((String::new(), String::new()));
+        }
         lines.push((String::new(), "Scroll mode".into()));
         for (k, d) in [
             ("↑↓ / j k", "move"),
             ("PgUp PgDn", "page"),
             ("g / G", "top / bottom"),
-            ("/ ? Ctrl+/", "search up / down"),
+            ("/ ?", "search up / down"),
             ("n / N", "next / previous match"),
             ("v / V", "select / select lines"),
             ("y / Enter", "copy & leave"),

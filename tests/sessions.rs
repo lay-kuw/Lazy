@@ -49,6 +49,28 @@ impl World {
         self.root.join("run").join(format!("{name}.sock"))
     }
 
+    fn info(&self, name: &str) -> Option<ipc::SessionInfo> {
+        let mut s = UnixStream::connect(self.sock(name)).ok()?;
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+        ipc::send(&mut s, &Request::Info).ok()?;
+        match ipc::recv::<Response>(&mut s) {
+            Ok(Response::Info(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// Poll until `ok` holds for the session's info.
+    fn wait_info(&self, name: &str, secs: u64, ok: impl Fn(&ipc::SessionInfo) -> bool) -> Option<ipc::SessionInfo> {
+        let end = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let i = self.info(name);
+            if i.as_ref().is_some_and(&ok) || Instant::now() > end {
+                return i;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn alive(&self, name: &str) -> bool {
         let Ok(mut s) = UnixStream::connect(self.sock(name)) else { return false };
         let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
@@ -195,4 +217,56 @@ fn same_name_started_twice_gives_one_session() {
     let mut c = Client::attach(&w, "race");
     c.type_str("echo still-$((1+1))\r");
     assert!(c.wait_text("still-2", 10));
+}
+
+#[test]
+fn closing_a_tab_after_another_one_went_away_closes_the_right_tab() {
+    let w = World::new("tabs");
+    assert!(w.run(&["new", "t", "-d"]).status.success());
+    let mut a = Client::attach(&w, "t");
+    assert!(a.wait_text("$", 10));
+
+    // Tab A goes away by itself in a moment; B has two panes; C has one.
+    a.type_str("sleep 3; exit\r");
+    a.prefix('t');
+    a.prefix('|');
+    a.prefix('t');
+    assert!(w.wait_info("t", 5, |i| i.tabs == 3 && i.panes == 4).is_some_and(|i| i.tabs == 3));
+
+    // Ask to close B, then let A disappear while the question is open.
+    a.prefix('p');
+    a.prefix('w');
+    assert!(a.wait_text("Close tab", 5));
+    let i = w.wait_info("t", 10, |i| i.tabs == 2).unwrap();
+    assert_eq!((i.tabs, i.panes), (2, 3));
+
+    // Confirming closes B (two panes), leaving C (one pane).
+    a.type_str("y");
+    let i = w.wait_info("t", 5, |i| i.tabs == 1).unwrap();
+    assert_eq!((i.tabs, i.panes), (1, 1), "the wrong tab was closed");
+}
+
+#[test]
+fn renaming_to_a_name_too_long_for_a_socket_is_refused() {
+    // A long runtime directory leaves little room for the name.
+    let w = World::new("rename-with-a-rather-long-runtime-directory-for-this");
+    assert!(w.run(&["new", "s", "-d"]).status.success());
+    // A fine name (30 characters), but its socket path would pass ~100 bytes.
+    let long = "n".repeat(30);
+    assert!(w.sock(&long).as_os_str().len() >= 100);
+    assert!(!w.run(&["new", &long, "-d"]).status.success(), "the CLI should refuse it too");
+
+    let mut a = Client::attach(&w, "s");
+    assert!(a.wait_text("$", 10));
+    a.prefix('$');
+    a.key(KeyCode::Backspace, KeyModifiers::NONE);
+    a.type_str(&long);
+    a.key(KeyCode::Enter, KeyModifiers::NONE);
+    std::thread::sleep(Duration::from_millis(800));
+
+    // Still reachable under its old name; nothing moved.
+    assert!(w.alive("s"), "the session lost its socket");
+    assert!(!w.sock(&long).exists());
+    let out = String::from_utf8_lossy(&w.run(&["ls"]).stdout).to_string();
+    assert!(out.contains('s'), "{out}");
 }

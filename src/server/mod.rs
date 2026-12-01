@@ -51,6 +51,8 @@ struct Client {
 }
 
 pub struct Tab {
+    /// Stays the same while tabs come and go around it.
+    pub id: u64,
     pub name: String,
     pub custom_name: bool,
     pub root: Node,
@@ -97,7 +99,8 @@ pub struct Prompt {
 pub enum ConfirmKind {
     KillSession,
     /// Index of the tab the question was about.
-    CloseTab(usize),
+    /// The tab's id, not its position: tabs may close while asking.
+    CloseTab(u64),
     ClosePane(PaneId),
 }
 
@@ -159,6 +162,8 @@ pub struct Stats {
 
 pub struct Server {
     name: String,
+    /// Last tab id handed out.
+    next_tab: u64,
     cfg: Config,
     res: Resolved,
     cwd: PathBuf,
@@ -269,6 +274,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         panes: HashMap::new(),
         next_pane: 1,
         tabs: Vec::new(),
+        next_tab: 0,
         active_tab: 0,
         last_tab: 0,
         clients: Vec::new(),
@@ -572,7 +578,7 @@ impl Server {
         if new == self.name {
             return Ok(());
         }
-        let target = paths::socket_path(new).map_err(|e| e.to_string())?;
+        let target = session::socket_of(new)?;
         // Claim the new name with the same lock new sessions use.
         let new_lock_path = paths::lock_path(new).map_err(|e| e.to_string())?;
         let new_lock = sys::try_lock(&new_lock_path).map_err(|_| format!("a session named '{new}' already exists"))?;
@@ -893,8 +899,17 @@ impl Server {
         let root = remap(tree, &ids);
         let first = root.panes()[0];
         let name = self.panes.get(&first).map(|p| p.process.clone()).unwrap_or_else(|| "shell".into());
-        let tab =
-            Tab { name, custom_name: false, root, active: first, zoomed: false, recent: vec![first], activity: false };
+        self.next_tab += 1;
+        let tab = Tab {
+            id: self.next_tab,
+            name,
+            custom_name: false,
+            root,
+            active: first,
+            zoomed: false,
+            recent: vec![first],
+            activity: false,
+        };
         let at = if self.tabs.is_empty() { 0 } else { self.active_tab + 1 };
         self.tabs.insert(at, tab);
         self.switch_tab(at);
@@ -1177,7 +1192,7 @@ impl Server {
                 let busy = self.tab().root.panes().iter().any(|p| self.is_busy(*p));
                 if n > 1 || busy {
                     self.mode = Mode::Confirm(Confirm {
-                        kind: ConfirmKind::CloseTab(self.active_tab),
+                        kind: ConfirmKind::CloseTab(self.tab().id),
                         message: format!("Close tab '{}' and its {} pane(s)?", self.tab().name, n),
                     });
                 } else {
@@ -1247,6 +1262,7 @@ impl Server {
                 }
             }
             ReloadConfig => self.reload_config(),
+            Search => self.open_search(client, true, true),
         }
         self.dirty = true;
     }
@@ -1255,8 +1271,8 @@ impl Server {
         self.mode = Mode::Normal;
         match kind {
             ConfirmKind::KillSession => self.quit = true,
-            ConfirmKind::CloseTab(i) => {
-                if i < self.tabs.len() {
+            ConfirmKind::CloseTab(id) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
                     self.switch_tab(i);
                     self.close_tab();
                 }
@@ -1283,8 +1299,18 @@ impl Server {
                 self.rename_session(&text)?;
                 self.toast(format!("session renamed to '{text}' ✿"));
             }
-            PromptKind::Search { up, .. } => {
+            PromptKind::Search { up, direct } => {
                 use alacritty_terminal::index::Direction;
+                // Spaces count in a search (" error "); nothing typed just closes.
+                let text = p.input.clone();
+                if text.is_empty() {
+                    if direct {
+                        self.cancel_search();
+                    } else {
+                        self.mode = Mode::Scroll;
+                    }
+                    return Ok(());
+                }
                 // Plain text, not a regex: `(`, `.` and friends mean themselves.
                 let re = alacritty_terminal::term::search::RegexSearch::new(&literal(&text))
                     .map_err(|_| "that search doesn't work".to_string())?;

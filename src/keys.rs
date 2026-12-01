@@ -41,11 +41,6 @@ impl Combo {
         self
     }
 
-    /// The key that opens scrollback search from anywhere.
-    pub fn search() -> Combo {
-        Combo { code: KeyCode::Char('/'), mods: KeyModifiers::CONTROL }
-    }
-
     pub fn parse(s: &str) -> Result<Combo, String> {
         let s = s.trim();
         if s.is_empty() {
@@ -231,6 +226,8 @@ pub enum Action {
     Help,
     SendPrefix,
     ReloadConfig,
+    /// Open the scrollback search box.
+    Search,
 }
 
 impl Action {
@@ -267,6 +264,7 @@ impl Action {
             "help" => Help,
             "send-prefix" => SendPrefix,
             "reload-config" => ReloadConfig,
+            "search" => Search,
             "none" | "unbind" => return None,
             other => {
                 let n = other.strip_prefix("go-to-tab-").or_else(|| other.strip_prefix("tab-"))?;
@@ -315,6 +313,7 @@ impl Action {
             Help => "help",
             SendPrefix => "send-prefix",
             ReloadConfig => "reload-config",
+            Search => "search",
         }
         .to_string()
     }
@@ -353,6 +352,7 @@ impl Action {
             Help => "all keys".into(),
             SendPrefix => "send prefix".into(),
             ReloadConfig => "reload config".into(),
+            Search => "search".into(),
         }
     }
 }
@@ -436,6 +436,9 @@ pub struct Keymap {
     pub prefix: Combo,
     /// Bindings in display order.
     pub bindings: Vec<(Combo, Action)>,
+    /// Opens the search box without the prefix (`keys.search`); prefix and
+    /// shortcut bindings on the same key win.
+    pub search: Option<Combo>,
 }
 
 impl Keymap {
@@ -676,10 +679,9 @@ mod tests {
     fn ctrl_slash_is_one_key() {
         let ev = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
         for c in ['7', '_', '/'] {
-            assert_eq!(Combo::from_event(&ev(c)), Combo::search());
+            assert_eq!(Combo::from_event(&ev(c)), Combo::parse("Ctrl+/").unwrap());
         }
-        assert_eq!(Combo::parse("Ctrl+/").unwrap(), Combo::search());
-        assert_eq!(Combo::search().to_string(), "Ctrl+/");
+        assert_eq!(Combo::parse("Ctrl+_").unwrap().to_string(), "Ctrl+/");
     }
 
     #[test]

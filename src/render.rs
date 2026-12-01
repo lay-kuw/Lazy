@@ -187,11 +187,14 @@ impl Frame {
     }
 
     /// A soft drop shadow one cell to the right of and below `r`.
-    pub fn shadow(&mut self, r: Rect, color: Color) {
+    /// A drop shadow right of and below `r`, kept inside `clip` (so it
+    /// never lands on a status or hint bar).
+    pub fn shadow(&mut self, r: Rect, color: Color, clip: Rect) {
         let (right, bottom) = (r.right(), r.bottom());
         let mut cells: Vec<(u16, u16)> = (r.y + 1..=bottom).map(|y| (right, y)).collect();
         cells.extend((r.x + 1..right).map(|x| (x, bottom)));
-        for (x, y) in cells {
+        let inside = |x: u16, y: u16| x >= clip.x && x < clip.right() && y >= clip.y && y < clip.bottom();
+        for (x, y) in cells.into_iter().filter(|&(x, y)| inside(x, y)) {
             if let Some(c) = self.get_mut(x, y) {
                 c.style.bg = color;
                 c.style.attrs |= attr::DIM;
@@ -295,6 +298,13 @@ impl Frame {
         let mut cx = x;
         let mut last: Option<u16> = None;
         for ch in s.chars() {
+            // Control characters (newlines, escapes) would move the real
+            // cursor; a tab becomes a space, the rest are dropped.
+            let ch = match ch {
+                '\t' => ' ',
+                c if c.is_control() => continue,
+                c => c,
+            };
             let cw = char_width(ch);
             if cw == 0 {
                 // Combining marks, variation selectors, ZWJ: keep them with
@@ -601,6 +611,15 @@ mod tests {
         let end = f.text(0, 0, "aあい", Style::default(), 3);
         assert_eq!(end, 3);
         assert_eq!(f.get(2, 0).ch, SPACER);
+    }
+
+    #[test]
+    fn control_chars_never_reach_the_terminal() {
+        let mut f = Frame::new(10, 1);
+        f.text(0, 0, "a\nb\x1b[2Jc\td", Style::default(), 10);
+        let row: String = (0..7).map(|x| f.get(x, 0).ch).collect();
+        assert_eq!(row, "ab[2Jc ");
+        assert!((0..10).all(|x| f.get(x, 0).extra.is_none()));
     }
 
     #[test]

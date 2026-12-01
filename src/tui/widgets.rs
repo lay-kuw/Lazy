@@ -512,7 +512,8 @@ pub fn confirm(f: &mut Frame, res: &Resolved, message: &str) -> (Rect, Rect) {
     let lines = crate::render::wrap(message, w.saturating_sub(4));
     let h = lines.len() as u16 + 5;
     let r = Rect::new(0, 0, f.w, f.h.saturating_sub(1)).centered(w, h);
-    f.shadow(r, crate::render::mix(th.bg, crate::render::Color::Rgb(0, 0, 0), 0.6));
+    let clip = Rect::new(0, 0, f.w, f.h.saturating_sub(1));
+    f.shadow(r, crate::render::mix(th.bg, crate::render::Color::Rgb(0, 0, 0), 0.6), clip);
     f.fill(r, Style::new(th.menu_fg, th.menu_bg));
     f.draw_box(r, &res.border, Style::new(th.warning, th.menu_bg));
     f.text(r.x + 2, r.y, " Are you sure? ", Style::new(th.warning, th.menu_bg).bold(), r.right());
@@ -536,7 +537,8 @@ pub fn message_box(f: &mut Frame, res: &Resolved, title: &str, lines: &[&str]) {
     let w = (lines.iter().map(|l| str_width(l)).max().unwrap_or(10) + 6).max(30).min(f.w.saturating_sub(4));
     let h = lines.len() as u16 + 4;
     let r = Rect::new(0, 0, f.w, f.h.saturating_sub(1)).centered(w, h);
-    f.shadow(r, crate::render::mix(th.bg, crate::render::Color::Rgb(0, 0, 0), 0.6));
+    let clip = Rect::new(0, 0, f.w, f.h.saturating_sub(1));
+    f.shadow(r, crate::render::mix(th.bg, crate::render::Color::Rgb(0, 0, 0), 0.6), clip);
     f.fill(r, Style::new(th.menu_fg, th.menu_bg));
     card_box(f, res, r);
     f.text(r.x + 2, r.y, &format!(" {title} "), Style::new(th.accent, th.menu_bg).bold(), r.right());
@@ -551,7 +553,8 @@ pub fn prompt(f: &mut Frame, res: &Resolved, title: &str, input: &TextInput, err
     let w = 50.min(f.w.saturating_sub(4));
     let h = if error.is_some() { 6 } else { 5 };
     let r = Rect::new(0, 0, f.w, f.h.saturating_sub(1)).centered(w, h);
-    f.shadow(r, crate::render::mix(th.bg, crate::render::Color::Rgb(0, 0, 0), 0.6));
+    let clip = Rect::new(0, 0, f.w, f.h.saturating_sub(1));
+    f.shadow(r, crate::render::mix(th.bg, crate::render::Color::Rgb(0, 0, 0), 0.6), clip);
     f.fill(r, Style::new(th.menu_fg, th.menu_bg));
     card_box(f, res, r);
     f.text(r.x + 2, r.y, &format!(" {title} "), Style::new(th.accent, th.menu_bg).bold(), r.right());
