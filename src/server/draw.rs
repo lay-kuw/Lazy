@@ -464,7 +464,7 @@ impl Server {
                     Mode::Normal => {
                         let scrolled = self.active_pane().is_some_and(|p| p.term.grid().display_offset() > 0);
                         if scrolled {
-                            "scrolled · type to return".to_string()
+                            "scrolled · / search · type to return".to_string()
                         } else if km.direct {
                             km.hint(Action::Help).map(|h| format!("{h} help")).unwrap_or_default()
                         } else {
@@ -982,7 +982,7 @@ impl Server {
             ("drag border", "resize panes"),
             ("drag", "select & copy"),
             ("double click", "select word"),
-            ("wheel", "scroll back"),
+            ("wheel", "scroll back (then / to search)"),
             ("shift+drag", "select inside mouse apps"),
         ] {
             lines.push((k.into(), d.into()));

@@ -77,7 +77,8 @@ pub enum PromptKind {
     /// Search the scrollback (`up`: towards older lines).
     Search {
         up: bool,
-        /// Opened straight from the shell (Ctrl+/): cancelling leaves scroll mode too.
+        /// Opened straight from the shell (Ctrl+/, or / while scrolled back):
+        /// cancelling goes back to the shell instead of scroll mode.
         direct: bool,
     },
 }
@@ -1024,9 +1025,24 @@ impl Server {
 
     /// Enter scroll mode and open the search box (`direct`: from the shell).
     pub fn open_search(&mut self, client: ClientId, up: bool, direct: bool) {
+        use alacritty_terminal::grid::Dimensions;
+        use alacritty_terminal::index::{Column, Line, Point};
         let Some(p) = self.active_pane_mut() else { return };
-        if !p.term.mode().contains(alacritty_terminal::term::TermMode::VI) {
-            p.term.toggle_vi_mode();
+        let t = &mut p.term;
+        if !t.mode().contains(alacritty_terminal::term::TermMode::VI) {
+            t.toggle_vi_mode();
+            // Looking back in history: search from what's on screen, so
+            // matches in view come first.
+            let off = t.grid().display_offset() as i32;
+            if off > 0 {
+                let rows = t.screen_lines() as i32;
+                let cols = t.columns();
+                t.vi_mode_cursor.point = if up {
+                    Point::new(Line(rows - 1 - off), Column(cols.saturating_sub(1)))
+                } else {
+                    Point::new(Line(-off), Column(0))
+                };
+            }
         }
         self.mode = Mode::Prompt(Prompt {
             kind: PromptKind::Search { up, direct },
@@ -1036,6 +1052,19 @@ impl Server {
             error: None,
         });
         self.mode_client = Some(client);
+        self.dirty = true;
+    }
+
+    /// Close a search box opened from the shell, leaving the view where it is.
+    pub fn cancel_search(&mut self) {
+        if let Some(p) = self.active_pane_mut() {
+            if p.term.mode().contains(alacritty_terminal::term::TermMode::VI) {
+                p.term.toggle_vi_mode();
+            }
+            p.term.selection = None;
+        }
+        self.search_hit = None;
+        self.mode = Mode::Normal;
         self.dirty = true;
     }
 

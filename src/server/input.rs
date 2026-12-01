@@ -148,6 +148,12 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
                 srv.open_search(client, true, true);
                 return;
             }
+            // Looking back with the wheel: / and ? search instead of typing.
+            let scrolled = srv.active_pane().is_some_and(|p| p.term.grid().display_offset() > 0);
+            if scrolled && combo.mods.is_empty() && matches!(combo.code, KeyCode::Char('/' | '?')) {
+                srv.open_search(client, combo.code == KeyCode::Char('/'), true);
+                return;
+            }
             let km = &srv.res.keymap;
             if km.direct {
                 if let Some(a) = km.lookup(&combo) {
@@ -280,7 +286,7 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
         }
         Mode::Prompt(mut p) => match k.code {
             // Leaving a search box goes back to scrolling.
-            KeyCode::Esc if matches!(p.kind, PromptKind::Search { direct: true, .. }) => srv.exit_scroll(),
+            KeyCode::Esc if matches!(p.kind, PromptKind::Search { direct: true, .. }) => srv.cancel_search(),
             KeyCode::Esc if matches!(p.kind, PromptKind::Search { .. }) => srv.mode = Mode::Scroll,
             KeyCode::Esc => {}
             KeyCode::Enter => {
