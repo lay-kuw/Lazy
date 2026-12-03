@@ -16,7 +16,7 @@ mouse = true
 # Copy the selection to the clipboard (via OSC 52) when the mouse is released.
 copy_on_select = true
 # Names offered for new sessions, first free one wins.
-# Empty: alice, bella, chloe, daisy, emma, ... (a to z)
+# Empty: lazy, alice, bella, chloe, daisy, emma, ... (a to z)
 session_names = []
 # Tabs on or off. Off: just panes — no tab bar and no tab keys.
 tabs = true

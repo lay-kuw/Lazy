@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use crate::ipc::{self, Request, Response, SessionInfo};
 use crate::paths;
 
-/// Default session names: one per letter, a to z.
+/// Default session names: "lazy" first, then one per letter, a to z.
 pub const DEFAULT_NAMES: &[&str] = &[
-    "alice", "bella", "chloe", "daisy", "emma", "flora", "grace", "hazel", "iris", "julia", "kate", "luna", "mia",
-    "nora", "olivia", "poppy", "quinn", "rose", "sophie", "tina", "uma", "violet", "wendy", "xena", "yuki", "zoe",
+    "lazy", "alice", "bella", "chloe", "daisy", "emma", "flora", "grace", "hazel", "iris", "julia", "kate", "luna",
+    "mia", "nora", "olivia", "poppy", "quinn", "rose", "sophie", "tina", "uma", "violet", "wendy", "xena", "yuki",
+    "zoe",
 ];
 
 pub fn validate_name(name: &str) -> Result<(), String> {
@@ -316,11 +317,12 @@ mod tests {
     #[test]
     fn suggestions_go_in_order() {
         let names: Vec<String> = DEFAULT_NAMES.iter().map(|s| s.to_string()).collect();
-        assert_eq!(suggest_name(&[], &names), "alice");
-        assert_eq!(suggest_name(&["alice".into(), "chloe".into()], &names), "bella");
+        assert_eq!(suggest_name(&[], &names), "lazy");
+        assert_eq!(suggest_name(&["lazy".into()], &names), "alice");
+        assert_eq!(suggest_name(&["lazy".into(), "alice".into(), "chloe".into()], &names), "bella");
         let all: Vec<String> = names.clone();
         assert_eq!(suggest_name(&all, &names), "lazy-1");
-        for (i, n) in DEFAULT_NAMES.iter().enumerate() {
+        for (i, n) in DEFAULT_NAMES[1..].iter().enumerate() {
             assert_eq!(n.as_bytes()[0], b'a' + i as u8, "{n}");
         }
     }
