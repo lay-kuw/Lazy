@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use crate::ipc::{self, Request, Response, SessionInfo};
 use crate::paths;
 
-/// Default session names: "lazy" first, then one per letter, a to z.
+/// Default session names: "Lazy" first, then one per letter, a to z.
 pub const DEFAULT_NAMES: &[&str] = &[
-    "lazy", "alice", "bella", "chloe", "daisy", "emma", "flora", "grace", "hazel", "iris", "julia", "kate", "luna",
-    "mia", "nora", "olivia", "poppy", "quinn", "rose", "sophie", "tina", "uma", "violet", "wendy", "xena", "yuki",
-    "zoe",
+    "Lazy", "Alice", "Bella", "Chloe", "Daisy", "Emma", "Flora", "Grace", "Hazel", "Iris", "Julia", "Kate", "Luna",
+    "Mia", "Nora", "Olivia", "Poppy", "Quinn", "Rose", "Sophie", "Tina", "Uma", "Violet", "Wendy", "Xena", "Yuki",
+    "Zoe",
 ];
 
 pub fn validate_name(name: &str) -> Result<(), String> {
@@ -143,7 +143,8 @@ pub fn auto_name() -> String {
 /// A free, friendly session name.
 pub fn suggest_name(taken: &[String], names: &[String]) -> String {
     for n in names {
-        if !taken.iter().any(|t| t == n) && validate_name(n).is_ok() {
+        // Case-insensitive: on macOS "alice" and "Alice" share a socket file.
+        if !taken.iter().any(|t| t.to_lowercase() == n.to_lowercase()) && validate_name(n).is_ok() {
             return n.to_string();
         }
     }
@@ -317,13 +318,14 @@ mod tests {
     #[test]
     fn suggestions_go_in_order() {
         let names: Vec<String> = DEFAULT_NAMES.iter().map(|s| s.to_string()).collect();
-        assert_eq!(suggest_name(&[], &names), "lazy");
-        assert_eq!(suggest_name(&["lazy".into()], &names), "alice");
-        assert_eq!(suggest_name(&["lazy".into(), "alice".into(), "chloe".into()], &names), "bella");
+        assert_eq!(suggest_name(&[], &names), "Lazy");
+        assert_eq!(suggest_name(&["Lazy".into()], &names), "Alice");
+        assert_eq!(suggest_name(&["Lazy".into(), "Alice".into(), "Chloe".into()], &names), "Bella");
+        assert_eq!(suggest_name(&["lazy".into()], &names), "Alice");
         let all: Vec<String> = names.clone();
         assert_eq!(suggest_name(&all, &names), "lazy-1");
         for (i, n) in DEFAULT_NAMES[1..].iter().enumerate() {
-            assert_eq!(n.as_bytes()[0], b'a' + i as u8, "{n}");
+            assert_eq!(n.as_bytes()[0], b'A' + i as u8, "{n}");
         }
     }
 

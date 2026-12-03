@@ -365,7 +365,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
     let sample = |m: &str| -> Vec<(String, Style)> {
         match m {
             "logo" if cfg.ui.logo => vec![(ic.logo.into(), Style::new(th.accent, th.status_bg).bold())],
-            "session" => vec![(iconic(ic.session, "alice"), Style::new(th.accent2, th.status_bg).bold())],
+            "session" => vec![(iconic(ic.session, "Alice"), Style::new(th.accent2, th.status_bg).bold())],
             "tabs" if cfg.general.tabs => {
                 let c0 = if th.colorful { rainbow(0) } else { th.tab_active_bg };
                 let c1 = if th.colorful { rainbow(1) } else { th.tab_inactive_fg };
