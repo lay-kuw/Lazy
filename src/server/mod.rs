@@ -8,7 +8,6 @@ pub mod pane;
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -41,6 +40,8 @@ pub enum Ev {
     Attach(ClientId, AttachInfo, UnixStream),
     Client(ClientId, ClientMsg),
     ClientGone(ClientId),
+    /// A session asked for in the "new session" prompt has started, or not.
+    Created(ClientId, Prompt, Result<(), String>),
 }
 
 struct Client {
@@ -210,6 +211,8 @@ pub struct Server {
     user: String,
     zombies: Vec<Child>,
     dirty: bool,
+    /// Panes still have to take their new sizes (see `relayout_soon`).
+    resize_pending: bool,
     quit: bool,
     last_minute: u64,
     pub stats: Stats,
@@ -261,7 +264,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
     let listener = UnixListener::bind(&sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
     let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
 
-    let (tx, rx) = mpsc::sync_channel::<Ev>(1024);
+    let (tx, rx) = mpsc::sync_channel::<Ev>(EVENT_QUEUE);
     {
         let tx = tx.clone();
         std::thread::Builder::new()
@@ -302,6 +305,7 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         user: sys::username(),
         zombies: Vec::new(),
         dirty: true,
+        resize_pending: false,
         quit: false,
         last_minute: 0,
         stats: Stats::default(),
@@ -366,25 +370,41 @@ fn connection(mut s: UnixStream, tx: SyncSender<Ev>) {
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
 
+/// Kept short: keys wait in line behind the output of busy programs.
+const EVENT_QUEUE: usize = 128;
+
+/// How long to sleep when only an event can bring something to do.
+const IDLE: Duration = Duration::from_secs(3600);
+
 impl Server {
     fn main_loop(&mut self, rx: Receiver<Ev>) {
         let mut last_render = Instant::now() - FRAME_INTERVAL;
         let mut next_tick = Instant::now() + Duration::from_secs(1);
         while !self.quit {
             let now = Instant::now();
-            let mut wait = next_tick.saturating_duration_since(now);
+            // Nobody watching: there is nothing to keep up to date.
+            let ticking = !self.clients.is_empty() || !self.zombies.is_empty();
+            let mut wait = if ticking { next_tick.saturating_duration_since(now) } else { IDLE };
+            if let Some(end) = self.panes.values().filter_map(|p| p.sync_deadline()).min() {
+                wait = wait.min(end.saturating_duration_since(now));
+            }
             if self.dirty {
                 wait = wait.min((last_render + FRAME_INTERVAL).saturating_duration_since(now));
             }
+            let mut drained = true;
             match rx.recv_timeout(wait) {
                 Ok(ev) => {
+                    drained = false;
                     self.handle(ev);
                     // Drain whatever else is queued, within a small budget.
                     let start = Instant::now();
                     while !self.quit && start.elapsed() < Duration::from_millis(12) {
                         match rx.try_recv() {
                             Ok(ev) => self.handle(ev),
-                            Err(_) => break,
+                            Err(_) => {
+                                drained = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -396,7 +416,11 @@ impl Server {
                 break;
             }
             let now = Instant::now();
-            if now >= next_tick {
+            // With output still queued, the end of the update may be in there.
+            if drained {
+                self.end_stuck_syncs(now);
+            }
+            if ticking && now >= next_tick {
                 self.tick();
                 next_tick = now + Duration::from_secs(1);
             }
@@ -414,6 +438,17 @@ impl Server {
             Ev::Control(req, stream) => self.on_control(req, stream),
             Ev::Attach(id, info, stream) => self.on_attach(id, info, stream),
             Ev::Client(id, ClientMsg::Event(e)) => input::handle(self, id, e),
+            Ev::Created(id, mut prompt, result) => match result {
+                Ok(()) => self.dismiss(id, ServerMsg::Switch(prompt.input.trim().to_string())),
+                // Back to the prompt, unless something else is open by now.
+                Err(e) if matches!(self.mode, Mode::Normal) && self.clients.iter().any(|c| c.id == id) => {
+                    prompt.error = Some(e);
+                    self.mode = Mode::Prompt(prompt);
+                    self.mode_client = Some(id);
+                    self.dirty = true;
+                }
+                Err(e) => self.toast(e),
+            },
             Ev::ClientGone(id) => {
                 if let Some(i) = self.clients.iter().position(|c| c.id == id) {
                     let c = self.clients.remove(i);
@@ -445,7 +480,7 @@ impl Server {
     // ───────────────────────────── clients ─────────────────────────────
 
     fn on_attach(&mut self, id: ClientId, info: AttachInfo, stream: UnixStream) {
-        let out = Outbox::start(stream, Writer { truecolor: info.truecolor });
+        let out = Outbox::start(stream, Writer { truecolor: info.truecolor }, info.ssh);
         if info.version != ipc::PROTOCOL_VERSION {
             out.finish(ServerMsg::Error(format!(
                 "this session runs a different lazy version (protocol {} vs {}); end it with 'lazy kill {}'",
@@ -467,6 +502,8 @@ impl Server {
         self.last_attached = sys::now();
         self.owner = Some(id);
         self.resize(info.cols, info.rows);
+        // Nothing was kept up to date while nobody was attached.
+        self.tick();
         self.dirty = true;
     }
 
@@ -499,6 +536,9 @@ impl Server {
     }
 
     fn render(&mut self) {
+        if self.resize_pending {
+            self.relayout();
+        }
         self.dirty = false;
         if self.clients.is_empty() {
             return;
@@ -604,6 +644,10 @@ impl Server {
     }
 
     fn tick(&mut self) {
+        self.zombies.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+        if self.clients.is_empty() {
+            return;
+        }
         let mut changed = false;
         for p in self.panes.values_mut() {
             changed |= p.refresh_process();
@@ -629,7 +673,6 @@ impl Server {
                 changed = true;
             }
         }
-        self.zombies.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
         changed |= self.refresh_stats();
         if changed {
             self.dirty = true;
@@ -723,7 +766,22 @@ impl Server {
         self.relayout();
     }
 
+    /// Like `resize`, for sizes that may change again right away.
+    fn resize_soon(&mut self, cols: u16, rows: u16) {
+        self.cols = cols.max(10);
+        self.rows = rows.max(4);
+        self.relayout_soon();
+    }
+
+    /// Resize the panes just before the next frame. Rewrapping a long
+    /// history takes a while; a drag should do it once per frame at most.
+    fn relayout_soon(&mut self) {
+        self.resize_pending = true;
+        self.dirty = true;
+    }
+
     pub fn relayout(&mut self) {
+        self.resize_pending = false;
         let mut sizes = Vec::new();
         for tab in &self.tabs {
             let area = self.main_area();
@@ -772,6 +830,22 @@ impl Server {
     fn on_pty(&mut self, id: PaneId, data: &[u8]) {
         let Some(p) = self.panes.get_mut(&id) else { return };
         let events = p.feed(data);
+        self.on_output(id, events);
+    }
+
+    /// Show what programs left in a synchronized update they never finished.
+    fn end_stuck_syncs(&mut self, now: Instant) {
+        let late = |p: &Pane| p.sync_deadline().is_some_and(|end| end <= now);
+        let ids: Vec<PaneId> = self.panes.iter().filter(|(_, p)| late(p)).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(p) = self.panes.get_mut(&id) {
+                let events = p.end_sync();
+                self.on_output(id, events);
+            }
+        }
+    }
+
+    fn on_output(&mut self, id: PaneId, events: Vec<TermEvent>) {
         self.handle_term_events(id, events);
         let visible = {
             let tab = self.tab();
@@ -1318,8 +1392,15 @@ impl Server {
                     return Err(format!("'{text}' already exists"));
                 }
                 let cwd = self.current_cwd();
-                session::create(&text, &self.cfg.general.default_layout, Some(&cwd))?;
-                self.dismiss(client, ServerMsg::Switch(text));
+                // Starting a session takes a moment; the panes here go on meanwhile.
+                let (tx, layout, prompt) = (self.tx.clone(), self.cfg.general.default_layout.clone(), p.clone());
+                std::thread::Builder::new()
+                    .name("create".into())
+                    .spawn(move || {
+                        let result = session::create(&text, &layout, Some(&cwd));
+                        let _ = tx.send(Ev::Created(client, prompt, result));
+                    })
+                    .map_err(|e| e.to_string())?;
             }
         }
         self.dirty = true;
@@ -1426,11 +1507,6 @@ pub fn base64(data: &[u8]) -> String {
         out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
-}
-
-#[allow(dead_code)]
-fn log(msg: &str) {
-    let _ = writeln!(std::io::stderr(), "{msg}");
 }
 
 #[cfg(test)]

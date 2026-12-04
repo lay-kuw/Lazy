@@ -98,6 +98,8 @@ pub fn attach(name: &str) -> Result<Ending, String> {
     let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
     let guard = TermGuard::enter(cfg.general.mouse)?;
 
+    // Sets up the signal handler that `sys::wake_input` relies on.
+    let _ = crossterm::event::poll(Duration::ZERO);
     let target: Target = Arc::new(Mutex::new(None));
     let stop = Arc::new(AtomicBool::new(false));
     let input = {
@@ -127,6 +129,7 @@ pub fn attach(name: &str) -> Result<Ending, String> {
     };
     // Stop reading the keyboard so a menu can take over again.
     stop.store(true, Ordering::Relaxed);
+    crate::sys::wake_input();
     let _ = input.join();
     drop(guard);
     result
@@ -134,7 +137,7 @@ pub fn attach(name: &str) -> Result<Ending, String> {
 
 fn input_loop(target: Target, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
-        match crossterm::event::poll(Duration::from_millis(50)) {
+        match crossterm::event::poll(Duration::from_secs(1)) {
             Ok(true) => {}
             Ok(false) => continue,
             Err(_) => return,

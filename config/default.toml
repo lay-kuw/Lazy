@@ -9,7 +9,8 @@
 shell = ""
 # single | vertical | horizontal | main-stack | <a layout defined below>
 default_layout = "single"
-# Lines of history kept per pane.
+# Lines of history kept per pane. 10000 full lines take about 20 MB of memory
+# at 80 columns, 50 MB at 200; less history, less memory.
 scrollback = 10000
 # Click to focus, drag borders to resize, wheel to scroll, drag to select.
 mouse = true

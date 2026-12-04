@@ -207,6 +207,13 @@ pub fn ignore_signal(sig: libc::c_int) {
     }
 }
 
+/// Wake a thread waiting for terminal input: it sees a window size change.
+pub fn wake_input() {
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGWINCH);
+    }
+}
+
 /// uid of the process on the other end of a unix socket.
 pub fn peer_uid(fd: &impl AsRawFd) -> Option<u32> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -326,7 +333,8 @@ fn macos_memory_used_percent() -> Option<u8> {
 pub fn battery() -> Option<(u8, bool)> {
     #[cfg(target_os = "macos")]
     {
-        // `pmset` is a process launch; ask at most once a minute.
+        // `pmset` is a process launch; ask at most once a minute, and don't
+        // wait for it: the answer shows up with the next refresh.
         use std::sync::Mutex;
         use std::time::{Duration, Instant};
         type Reading = Option<(u8, bool)>;
@@ -337,13 +345,19 @@ pub fn battery() -> Option<(u8, bool)> {
                 return v;
             }
         }
-        let v = std::process::Command::new("pmset")
-            .args(["-g", "batt"])
-            .output()
-            .ok()
-            .and_then(|o| parse_pmset(&String::from_utf8_lossy(&o.stdout)));
-        *c = Some((Instant::now(), v));
-        v
+        let last = c.and_then(|(_, v)| v);
+        *c = Some((Instant::now(), last));
+        let _ = std::thread::Builder::new().name("battery".into()).spawn(|| {
+            let v = std::process::Command::new("pmset")
+                .args(["-g", "batt"])
+                .output()
+                .ok()
+                .and_then(|o| parse_pmset(&String::from_utf8_lossy(&o.stdout)));
+            if let Ok(mut c) = CACHE.lock() {
+                *c = Some((Instant::now(), v));
+            }
+        });
+        last
     }
     #[cfg(not(target_os = "macos"))]
     {

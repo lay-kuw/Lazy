@@ -19,6 +19,10 @@ pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
     if std::env::var_os("LAZY_DEBUG").is_some() {
         eprintln!("[input] client {client}: {ev:?}");
     }
+    // Anything but more resizing needs the panes at their current size.
+    if srv.resize_pending && !is_resizing(srv, client, &ev) {
+        srv.relayout();
+    }
     // The session takes the size of whoever is actively using it.
     let active = match &ev {
         Event::Key(_) | Event::Paste(_) => true,
@@ -53,7 +57,7 @@ pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
             }
             // Only the terminal in use decides the size.
             if srv.owner == Some(client) || srv.clients.len() == 1 {
-                srv.resize(cols, rows);
+                srv.resize_soon(cols, rows);
             } else {
                 srv.dirty = true;
             }
@@ -66,6 +70,18 @@ pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
                 }
             }
         }
+    }
+}
+
+/// Part of a stream of size changes: only the last one matters.
+fn is_resizing(srv: &Server, client: ClientId, ev: &Event) -> bool {
+    match ev {
+        Event::Resize(..) => true,
+        Event::Mouse(m) if matches!(m.kind, MouseEventKind::Drag(_)) => {
+            srv.owner == Some(client)
+                && srv.clients.iter().any(|c| c.id == client && matches!(c.drag, Some(Drag::Divider(_))))
+        }
+        _ => false,
     }
 }
 
@@ -142,7 +158,7 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
     };
     let combo = Combo::from_event(&k);
     let mode = std::mem::replace(&mut srv.mode, Mode::Normal);
-    srv.dirty = true;
+    let was_dirty = std::mem::replace(&mut srv.dirty, true);
     match mode {
         Mode::Normal => {
             // Looking back with the wheel: / and ? search instead of typing.
@@ -166,7 +182,8 @@ fn on_key(srv: &mut Server, client: ClientId, k: KeyEvent) {
                 srv.open_search(client, true, true);
                 return;
             }
-            srv.dirty = false;
+            // Typing changes nothing by itself, but keep what still waits to be drawn.
+            srv.dirty = was_dirty;
             send_key_to_pane(srv, &k);
         }
         Mode::Prefix { sel } => {
@@ -786,5 +803,5 @@ fn drag_divider(srv: &mut Server, d: &crate::layout::Divider, x: u16, y: u16) {
     if let Some(crate::layout::Node::Split { ratio: r, .. }) = srv.tab_mut().root.node_at_mut(&d.path) {
         *r = ratio.clamp(0.1, 0.9);
     }
-    srv.relayout();
+    srv.relayout_soon();
 }

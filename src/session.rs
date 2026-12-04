@@ -107,7 +107,7 @@ fn remove_stale(sock: &Path) {
 pub fn list_except(skip: Option<&str>) -> Vec<SessionInfo> {
     let Ok(dir) = paths::runtime_dir() else { return Vec::new() };
     let Ok(entries) = fs::read_dir(&dir) else { return Vec::new() };
-    let mut out = Vec::new();
+    let mut socks = Vec::new();
     for e in entries.flatten() {
         let p = e.path();
         if p.extension().and_then(|s| s.to_str()) != Some("sock") {
@@ -117,10 +117,13 @@ pub fn list_except(skip: Option<&str>) -> Vec<SessionInfo> {
         if Some(stem.as_str()) == skip {
             continue;
         }
-        if let Some(i) = info_at(&p) {
-            out.push(i);
-        }
+        socks.push(p);
     }
+    // All at once: sessions that don't answer cost one timeout, not one each.
+    let mut out: Vec<SessionInfo> = std::thread::scope(|s| {
+        let asked: Vec<_> = socks.iter().map(|p| s.spawn(move || info_at(p))).collect();
+        asked.into_iter().filter_map(|t| t.join().ok().flatten()).collect()
+    });
     out.sort_by(|a, b| b.last_attached.max(b.created).cmp(&a.last_attached.max(a.created)).then(a.name.cmp(&b.name)));
     out
 }

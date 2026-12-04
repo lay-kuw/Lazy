@@ -474,6 +474,17 @@ pub fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
     if d((gray_v, gray_v, gray_v)) < d(cube_rgb) { gray } else { cube_idx }
 }
 
+/// Japanese, Chinese and Korean text every terminal draws two columns wide
+/// (unlike emoji and symbols).
+fn surely_wide(c: char) -> bool {
+    matches!(c,
+        '\u{3000}'..='\u{3003}' | '\u{3008}'..='\u{3011}' // 、。「」
+        | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fe}' // kana
+        | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' // kanji
+        | '\u{ac00}'..='\u{d7a3}' // hangul
+        | '\u{ff01}'..='\u{ff5e}') // full width ASCII
+}
+
 impl Writer {
     fn color(&self, out: &mut Vec<u8>, c: Color, fg: bool) {
         match c {
@@ -580,7 +591,8 @@ impl Writer {
                 // Terminals don't always agree with us on the width of symbols
                 // (☰, ⚙, emoji, ...). After anything non-ASCII, position the
                 // next cell explicitly so a disagreement can't shift the line.
-                pos = if cell.ch.is_ascii() && cell.extra.is_none() { Some((x, y)) } else { None };
+                let sure = cell.ch.is_ascii() || surely_wide(cell.ch);
+                pos = if sure && cell.extra.is_none() { Some((x, y)) } else { None };
             }
         }
         out.extend_from_slice(b"\x1b[0m");
@@ -667,6 +679,20 @@ mod tests {
         assert!(s.contains("\x1b[2;5H"));
         assert!(s.contains('z'));
         assert!(!s.contains("hello"));
+    }
+
+    #[test]
+    fn only_uncertain_widths_are_repositioned() {
+        let drawn = |s: &str| {
+            let mut f = Frame::new(20, 1);
+            f.text(0, 0, s, Style::default(), 20);
+            let mut out = Vec::new();
+            Writer { truecolor: true }.diff(None, &f, &mut out);
+            String::from_utf8(out).unwrap()
+        };
+        assert!(drawn("日本語、テキスト").contains("日本語、テキスト"));
+        assert!(drawn("a✿b").contains("✿\x1b[1;3Hb"));
+        assert!(drawn("か\u{3099}a").contains("\u{3099}\x1b[1;3Ha"));
     }
 
     #[test]

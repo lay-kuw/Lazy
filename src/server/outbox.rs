@@ -6,10 +6,13 @@
 
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::ipc::{self, ServerMsg};
 use crate::render::{Frame, Writer};
+
+/// Shortest time between frames sent over SSH (about 60 a second).
+const SSH_INTERVAL: Duration = Duration::from_millis(16);
 
 #[derive(Default)]
 struct State {
@@ -33,11 +36,11 @@ pub struct Outbox {
 
 impl Outbox {
     /// Start sending to `stream` from a thread of its own.
-    pub fn start(stream: UnixStream, writer: Writer) -> Arc<Outbox> {
+    pub fn start(stream: UnixStream, writer: Writer, ssh: bool) -> Arc<Outbox> {
         let out = Arc::new(Outbox::default());
         let me = out.clone();
         let spawned = std::thread::Builder::new().name("client".into()).spawn(move || {
-            me.run(&stream, &writer);
+            me.run(&stream, &writer, ssh);
             let _ = stream.shutdown(std::net::Shutdown::Both);
             me.update(|s| s.done = true);
         });
@@ -97,12 +100,22 @@ impl Outbox {
         }
     }
 
-    fn run(&self, mut stream: &UnixStream, writer: &Writer) {
+    fn run(&self, mut stream: &UnixStream, writer: &Writer, ssh: bool) {
         let mut prev: Option<Arc<Frame>> = None;
+        // The first frame after a pause always goes out at once.
+        let mut next_frame = Instant::now();
         loop {
             let mut s = self.lock();
-            while !s.closed && s.last.is_none() && s.frame.is_none() && !s.bell && s.clipboard.is_none() {
-                s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+            while !s.closed && s.last.is_none() && !s.bell && s.clipboard.is_none() {
+                if s.frame.is_none() {
+                    s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                let left = next_frame.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                s = self.changed.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
             }
             if s.closed {
                 return;
@@ -124,6 +137,9 @@ impl Outbox {
             if let Some(f) = frame {
                 writer.diff(prev.as_deref(), &f, &mut bytes);
                 prev = Some(f);
+                if ssh {
+                    next_frame = Instant::now() + SSH_INTERVAL;
+                }
             }
             if !bytes.is_empty() && ipc::send(&mut stream, &ServerMsg::Output(bytes)).is_err() {
                 return;

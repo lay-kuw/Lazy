@@ -7,7 +7,10 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
+use std::time::Instant;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
@@ -61,6 +64,8 @@ pub struct Pane {
     /// Name of the foreground process ("zsh", "vim", ...).
     pub process: String,
     pub exited: bool,
+    /// Tells the reader thread that nobody looks at the output any more.
+    closed: Arc<AtomicBool>,
 }
 
 pub struct Spawn<'a> {
@@ -134,11 +139,15 @@ impl Pane {
         // Reader thread: PTY output → main loop.
         let mut reader = File::from(master.try_clone()?);
         let id = s.id;
+        let closed = Arc::new(AtomicBool::new(false));
+        let gone = closed.clone();
         std::thread::Builder::new().name(format!("pty-read-{id}")).spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
+                    // Programs that outlive their pane can still write.
+                    Ok(_) if gone.load(Ordering::Relaxed) => continue,
                     Ok(n) => {
                         if events.send(Ev::Pty(id, buf[..n].to_vec())).is_err() {
                             return;
@@ -179,6 +188,7 @@ impl Pane {
             title: String::new(),
             process: shell_name,
             exited: false,
+            closed,
         })
     }
 
@@ -189,6 +199,17 @@ impl Pane {
     /// Feed PTY output; returns terminal events to handle.
     pub fn feed(&mut self, data: &[u8]) -> Vec<TermEvent> {
         self.parser.advance(&mut self.term, data);
+        std::mem::take(&mut *self.listener.events.borrow_mut())
+    }
+
+    /// When the synchronized update in progress, if any, has to end.
+    pub fn sync_deadline(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    /// End a synchronized update; returns terminal events like `feed`.
+    pub fn end_sync(&mut self) -> Vec<TermEvent> {
+        self.parser.stop_sync(&mut self.term);
         std::mem::take(&mut *self.listener.events.borrow_mut())
     }
 
@@ -232,6 +253,7 @@ impl Pane {
 
 impl Drop for Pane {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::Relaxed);
         if !self.exited {
             self.hangup();
         }

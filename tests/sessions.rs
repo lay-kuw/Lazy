@@ -361,17 +361,18 @@ fn one_terminal_cannot_finish_anothers_drag() {
     assert!(w.run(&["new", "m", "-d"]).status.success());
     let mut a = Client::attach(&w, "m");
     let mut b = Client::attach(&w, "m");
-    a.type_str("echo some-text-to-select\r");
+    // Clear first: logins may greet with a few lines.
+    a.type_str("clear; echo some-text-to-select\r");
     assert!(a.wait_text("some-text-to-select", 10));
     std::thread::sleep(Duration::from_millis(300));
 
     let left = MouseButton::Left;
-    a.mouse(MouseEventKind::Down(left), 2, 2);
-    a.mouse(MouseEventKind::Drag(left), 15, 2);
+    a.mouse(MouseEventKind::Down(left), 2, 1);
+    a.mouse(MouseEventKind::Drag(left), 15, 1);
     std::thread::sleep(Duration::from_millis(200));
-    b.mouse(MouseEventKind::Up(left), 15, 2);
+    b.mouse(MouseEventKind::Up(left), 15, 1);
     assert!(!b.wait_text("\x1b]52;c;", 1), "B copied what A was selecting");
-    a.mouse(MouseEventKind::Up(left), 15, 2);
+    a.mouse(MouseEventKind::Up(left), 15, 1);
     assert!(a.wait_text("\x1b]52;c;", 5), "A's selection was lost");
 }
 
@@ -388,4 +389,52 @@ fn a_refused_reload_is_reported() {
     std::fs::write(w.root.join("config.toml"), "[theme]\nname = \"nope\"\n").unwrap();
     assert!(matches!(reload(), Response::Error(_)));
     assert!(w.alive("r"));
+}
+
+#[test]
+fn typing_never_hides_output() {
+    let w = World::new("echo");
+    assert!(w.run(&["new", "s", "-d"]).status.success());
+    let mut c = Client::attach(&w, "s");
+    c.type_str("stty -echo; echo rea''dy; while read x; do echo \"<$x>\"; done\r");
+    assert!(c.wait_text("ready", 5));
+    // A silent key right around the time the answer comes out.
+    for i in 100..180u64 {
+        c.seen.clear();
+        c.type_str(&format!("{i}\r"));
+        std::thread::sleep(Duration::from_micros((i % 20) * 100));
+        c.key(KeyCode::Char(' '), KeyModifiers::NONE);
+        // Only the digits that changed are drawn again; the cursor moves anyway.
+        let end = Instant::now() + Duration::from_millis(400);
+        let mut drawn = false;
+        while !drawn && Instant::now() < end {
+            if let Ok(ServerMsg::Output(_)) = c.rx.recv_timeout(Duration::from_millis(400)) {
+                drawn = true;
+            }
+        }
+        assert!(drawn, "answer {i} was never drawn");
+        while c.rx.recv_timeout(Duration::from_millis(15)).is_ok() {}
+    }
+}
+
+#[test]
+fn an_unfinished_synchronized_update_still_shows() {
+    let w = World::new("sync");
+    assert!(w.run(&["new", "s", "-d"]).status.success());
+    let mut c = Client::attach(&w, "s");
+    c.type_str("printf '\\033[?2026hst''uck'\r");
+    assert!(c.wait_text("stuck", 5));
+}
+
+#[test]
+fn programs_learn_the_final_size() {
+    let w = World::new("size");
+    assert!(w.run(&["new", "s", "-d"]).status.success());
+    let mut c = Client::attach(&w, "s");
+    for cols in (60..=100).rev() {
+        ipc::send(&mut c.stream, &ClientMsg::Event(Event::Resize(cols, 30))).unwrap();
+    }
+    // 60x30 without the frame and the status bar.
+    c.type_str("stty size | tr ' ' x\r");
+    assert!(c.wait_text("27x58", 5), "{}", String::from_utf8_lossy(&c.seen));
 }
