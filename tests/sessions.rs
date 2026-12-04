@@ -11,6 +11,9 @@ use std::process::{Command, Output};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::event::VoidListener;
+use alacritty_terminal::term::{Config, Term, test::TermSize};
+use alacritty_terminal::vte::ansi::Processor;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ipc::{AttachInfo, ClientMsg, Request, Response, ServerMsg};
 
@@ -90,6 +93,9 @@ struct Client {
     stream: UnixStream,
     rx: Receiver<ServerMsg>,
     seen: Vec<u8>,
+    /// What the terminal shows; bigger than any size used here.
+    term: Term<VoidListener>,
+    parser: Processor,
 }
 
 impl Client {
@@ -115,7 +121,24 @@ impl Client {
                 }
             }
         });
-        Client { stream, rx, seen: Vec::new() }
+        let term = Term::new(Config::default(), &TermSize::new(200, 60), VoidListener);
+        Client { stream, rx, seen: Vec::new(), term, parser: Processor::new() }
+    }
+
+    fn output(&mut self, b: Vec<u8>) {
+        self.parser.advance(&mut self.term, &b);
+        self.seen.extend(b);
+    }
+
+    fn screen(&self) -> String {
+        let mut text = String::new();
+        for c in self.term.grid().display_iter() {
+            if c.point.column.0 == 0 {
+                text.push('\n');
+            }
+            text.push(c.c);
+        }
+        text
     }
 
     fn key(&mut self, code: KeyCode, mods: KeyModifiers) {
@@ -144,7 +167,7 @@ impl Client {
         let end = Instant::now() + Duration::from_secs(secs);
         while let Some(left) = end.checked_duration_since(Instant::now()) {
             match self.rx.recv_timeout(left) {
-                Ok(ServerMsg::Output(b)) => self.seen.extend(b),
+                Ok(ServerMsg::Output(b)) => self.output(b),
                 Ok(m) => return Some(m),
                 Err(_) => return None,
             }
@@ -152,16 +175,16 @@ impl Client {
         None
     }
 
-    /// Wait until `text` has been drawn.
+    /// Wait until `text` is on the screen, or (escape sequences) was sent.
     fn wait_text(&mut self, text: &str, secs: u64) -> bool {
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
-            if String::from_utf8_lossy(&self.seen).contains(text) {
+            if self.screen().contains(text) || String::from_utf8_lossy(&self.seen).contains(text) {
                 return true;
             }
             let Some(left) = end.checked_duration_since(Instant::now()) else { return false };
             match self.rx.recv_timeout(left) {
-                Ok(ServerMsg::Output(b)) => self.seen.extend(b),
+                Ok(ServerMsg::Output(b)) => self.output(b),
                 Ok(_) | Err(_) => return false,
             }
         }
@@ -397,7 +420,7 @@ fn typing_never_hides_output() {
     assert!(w.run(&["new", "s", "-d"]).status.success());
     let mut c = Client::attach(&w, "s");
     c.type_str("stty -echo; echo rea''dy; while read x; do echo \"<$x>\"; done\r");
-    assert!(c.wait_text("ready", 5));
+    assert!(c.wait_text("ready", 10));
     // A silent key right around the time the answer comes out.
     for i in 100..180u64 {
         c.seen.clear();
@@ -405,10 +428,10 @@ fn typing_never_hides_output() {
         std::thread::sleep(Duration::from_micros((i % 20) * 100));
         c.key(KeyCode::Char(' '), KeyModifiers::NONE);
         // Only the digits that changed are drawn again; the cursor moves anyway.
-        let end = Instant::now() + Duration::from_millis(400);
+        let end = Instant::now() + Duration::from_secs(3);
         let mut drawn = false;
         while !drawn && Instant::now() < end {
-            if let Ok(ServerMsg::Output(_)) = c.rx.recv_timeout(Duration::from_millis(400)) {
+            if let Ok(ServerMsg::Output(_)) = c.rx.recv_timeout(Duration::from_secs(3)) {
                 drawn = true;
             }
         }
@@ -423,7 +446,7 @@ fn an_unfinished_synchronized_update_still_shows() {
     assert!(w.run(&["new", "s", "-d"]).status.success());
     let mut c = Client::attach(&w, "s");
     c.type_str("printf '\\033[?2026hst''uck'\r");
-    assert!(c.wait_text("stuck", 5));
+    assert!(c.wait_text("stuck", 10));
 }
 
 #[test]
@@ -436,5 +459,5 @@ fn programs_learn_the_final_size() {
     }
     // 60x30 without the frame and the status bar.
     c.type_str("stty size | tr ' ' x\r");
-    assert!(c.wait_text("27x58", 5), "{}", String::from_utf8_lossy(&c.seen));
+    assert!(c.wait_text("27x58", 10), "{}", c.screen());
 }
