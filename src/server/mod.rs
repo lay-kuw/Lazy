@@ -1164,7 +1164,9 @@ impl Server {
     fn is_busy(&self, id: PaneId) -> bool {
         let shell = self.shell();
         let shell_name = std::path::Path::new(&shell).file_name().and_then(|s| s.to_str()).unwrap_or("sh").to_string();
-        self.panes.get(&id).is_some_and(|p| p.process != shell_name && !p.process.is_empty())
+        // /bin/sh is another shell in disguise on some systems (bash on macOS).
+        let idle = |p: &str| p == shell_name || (shell_name == "sh" && matches!(p, "bash" | "dash" | "zsh"));
+        self.panes.get(&id).is_some_and(|p| !p.process.is_empty() && !idle(&p.process))
     }
 
     // ───────────────────────────── actions ─────────────────────────────
