@@ -9,8 +9,7 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vi_mode::ViMotion;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
-use super::{ClientId, Drag, Mode, Prompt, PromptKind, Server};
-use crate::ipc::ServerMsg;
+use super::{Click, ClientId, Drag, Mode, Prompt, PromptKind, Server};
 use crate::keys::{self, Combo};
 use crate::layout::{Axis, PaneId};
 use crate::render::Rect;
@@ -50,7 +49,7 @@ pub fn handle(srv: &mut Server, client: ClientId, ev: Event) {
             if let Some(c) = srv.clients.iter_mut().find(|c| c.id == client) {
                 c.cols = cols.max(10);
                 c.rows = rows.max(4);
-                c.prev = None;
+                c.out.redraw();
             }
             // Only the terminal in use decides the size.
             if srv.owner == Some(client) || srv.clients.len() == 1 {
@@ -623,8 +622,13 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
         return;
     }
 
-    // Dragging something?
-    if let Some(drag) = srv.drag.clone() {
+    // A new press means the last drag is over, even if its release got lost.
+    if let (MouseEventKind::Down(_), Some(c)) = (m.kind, srv.client_mut(client)) {
+        c.drag = None;
+    }
+
+    // Is this terminal dragging something?
+    if let Some(drag) = srv.client_mut(client).and_then(|c| c.drag.clone()) {
         match m.kind {
             MouseEventKind::Drag(MouseButton::Left) => {
                 match drag {
@@ -651,7 +655,9 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
                 return;
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                srv.drag = None;
+                if let Some(c) = srv.client_mut(client) {
+                    c.drag = None;
+                }
                 if let Drag::Select(id) = drag {
                     let text = srv.panes.get(&id).and_then(|p| p.term.selection_to_string()).unwrap_or_default();
                     if !text.is_empty() && srv.cfg.general.copy_on_select {
@@ -670,7 +676,9 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
     // Press on a divider starts a resize drag.
     if let MouseEventKind::Down(MouseButton::Left) = m.kind {
         if let Some(d) = divider_at(srv, x, y) {
-            srv.drag = Some(Drag::Divider(d));
+            if let Some(c) = srv.client_mut(client) {
+                c.drag = Some(Drag::Divider(d));
+            }
             return;
         }
     }
@@ -716,11 +724,21 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
         MouseEventKind::Down(MouseButton::Left) => {
             // Count clicks for word / line selection.
             let now = Instant::now();
-            let clicks = match srv.last_click {
-                Some((t, lx, ly, n)) if now - t < Duration::from_millis(400) && lx == x && ly == y => n % 3 + 1,
-                _ => 1,
-            };
-            srv.last_click = Some((now, x, y, clicks));
+            let mut clicks = 1;
+            for c in &mut srv.clients {
+                if c.id == client {
+                    if let Some(l) = c.last_click {
+                        if now - l.at < Duration::from_millis(400) && l.pane == id && l.pos == (x, y) {
+                            clicks = l.count % 3 + 1;
+                        }
+                    }
+                    c.last_click = Some(Click { at: now, pane: id, pos: (x, y), count: clicks });
+                    c.drag = Some(Drag::Select(id));
+                } else if matches!(&c.drag, Some(Drag::Select(p)) if *p == id) {
+                    // A pane has one selection; this one replaces theirs.
+                    c.drag = None;
+                }
+            }
             let pt = grid_point(srv, id, inner, x, y);
             let p = srv.panes.get_mut(&id).unwrap();
             let ty = match clicks {
@@ -733,7 +751,6 @@ fn on_mouse(srv: &mut Server, client: ClientId, m: MouseEvent) {
                 sel.update(pt, Side::Right);
             }
             p.term.selection = Some(sel);
-            srv.drag = Some(Drag::Select(id));
             srv.dirty = true;
         }
         MouseEventKind::Down(MouseButton::Middle) => {
@@ -770,9 +787,4 @@ fn drag_divider(srv: &mut Server, d: &crate::layout::Divider, x: u16, y: u16) {
         *r = ratio.clamp(0.1, 0.9);
     }
     srv.relayout();
-}
-
-#[allow(dead_code)]
-fn detach(srv: &Server, client: ClientId) {
-    srv.send_to(client, ServerMsg::Detached);
 }

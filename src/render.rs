@@ -533,10 +533,9 @@ impl Writer {
     /// Emit what's needed to turn `prev` into `next`. `prev == None` (or a
     /// size change) redraws everything.
     pub fn diff(&self, prev: Option<&Frame>, next: &Frame, out: &mut Vec<u8>) {
-        let full = match prev {
-            Some(p) => p.w != next.w || p.h != next.h,
-            None => true,
-        };
+        // Cells of a frame with another size are at other positions.
+        let prev = prev.filter(|p| p.w == next.w && p.h == next.h);
+        let full = prev.is_none();
         // Synchronized update + hide cursor while drawing.
         out.extend_from_slice(b"\x1b[?2026h\x1b[?25l");
         if full {
@@ -668,6 +667,17 @@ mod tests {
         assert!(s.contains("\x1b[2;5H"));
         assert!(s.contains('z'));
         assert!(!s.contains("hello"));
+    }
+
+    #[test]
+    fn growing_redraws_wide_chars() {
+        let w = Writer { truecolor: true };
+        let small = Frame::new(2, 1);
+        let mut big = Frame::new(10, 4);
+        big.text(6, 3, "界", Style::default(), 10);
+        let mut out = Vec::new();
+        w.diff(Some(&small), &big, &mut out);
+        assert!(String::from_utf8(out).unwrap().contains('界'));
     }
 
     #[test]

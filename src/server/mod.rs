@@ -3,6 +3,7 @@
 
 mod draw;
 mod input;
+mod outbox;
 pub mod pane;
 
 use std::collections::HashMap;
@@ -12,8 +13,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::Child;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
@@ -27,6 +29,7 @@ use crate::layout::{Axis, Dir, LayoutDef, LeafSpec, Node, PaneId, neighbour};
 use crate::render::{Frame, Rect, Writer};
 use crate::{paths, session, sys};
 
+use outbox::Outbox;
 use pane::{Pane, Spawn};
 
 pub type ClientId = u32;
@@ -42,12 +45,22 @@ pub enum Ev {
 
 struct Client {
     id: ClientId,
-    tx: SyncSender<ServerMsg>,
+    out: Arc<Outbox>,
     cols: u16,
     rows: u16,
-    writer: Writer,
-    prev: Option<Frame>,
     ssh: bool,
+    /// Mouse state is per terminal: one must not finish another's drag.
+    drag: Option<Drag>,
+    last_click: Option<Click>,
+}
+
+/// The last click of a terminal, to notice double and triple clicks.
+#[derive(Clone, Copy)]
+struct Click {
+    at: Instant,
+    pane: PaneId,
+    pos: (u16, u16),
+    count: u8,
 }
 
 pub struct Tab {
@@ -188,8 +201,6 @@ pub struct Server {
     /// The client whose terminal size the session uses: whoever typed last.
     pub owner: Option<ClientId>,
     toast: Option<(String, Instant)>,
-    drag: Option<Drag>,
-    last_click: Option<(Instant, u16, u16, u8)>,
     /// Clickable regions of the status bar: (x0, x1, tab index or MENU_HIT).
     tab_hits: Vec<(u16, u16, usize)>,
 
@@ -284,8 +295,6 @@ fn serve(args: ServerArgs) -> Result<(), String> {
         mode_client: None,
         owner: None,
         toast: None,
-        drag: None,
-        last_click: None,
         tab_hits: Vec::new(),
         created: sys::now(),
         last_attached: 0,
@@ -372,18 +381,19 @@ impl Server {
                     self.handle(ev);
                     // Drain whatever else is queued, within a small budget.
                     let start = Instant::now();
-                    while start.elapsed() < Duration::from_millis(12) {
+                    while !self.quit && start.elapsed() < Duration::from_millis(12) {
                         match rx.try_recv() {
                             Ok(ev) => self.handle(ev),
                             Err(_) => break,
-                        }
-                        if self.quit {
-                            break;
                         }
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+            // There may be no tab left to update or draw.
+            if self.quit {
+                break;
             }
             let now = Instant::now();
             if now >= next_tick {
@@ -405,7 +415,16 @@ impl Server {
             Ev::Attach(id, info, stream) => self.on_attach(id, info, stream),
             Ev::Client(id, ClientMsg::Event(e)) => input::handle(self, id, e),
             Ev::ClientGone(id) => {
-                self.clients.retain(|c| c.id != id);
+                if let Some(i) = self.clients.iter().position(|c| c.id == id) {
+                    let c = self.clients.remove(i);
+                    c.out.close();
+                    // Nobody will finish this selection.
+                    if let Some(Drag::Select(pane)) = c.drag {
+                        if let Some(p) = self.panes.get_mut(&pane) {
+                            p.term.selection = None;
+                        }
+                    }
+                }
                 if self.mode_client == Some(id) {
                     self.mode = Mode::Normal;
                     self.mode_client = None;
@@ -426,20 +445,9 @@ impl Server {
     // ───────────────────────────── clients ─────────────────────────────
 
     fn on_attach(&mut self, id: ClientId, info: AttachInfo, stream: UnixStream) {
-        let (tx, rx) = mpsc::sync_channel::<ServerMsg>(512);
-        let mut w = stream;
-        let _ = std::thread::Builder::new().name(format!("client-{id}")).spawn(move || {
-            while let Ok(m) = rx.recv() {
-                let last =
-                    matches!(m, ServerMsg::Detached | ServerMsg::Exited | ServerMsg::Switch(_) | ServerMsg::Error(_));
-                if ipc::send(&mut w, &m).is_err() || last {
-                    let _ = w.shutdown(std::net::Shutdown::Both);
-                    break;
-                }
-            }
-        });
+        let out = Outbox::start(stream, Writer { truecolor: info.truecolor });
         if info.version != ipc::PROTOCOL_VERSION {
-            let _ = tx.try_send(ServerMsg::Error(format!(
+            out.finish(ServerMsg::Error(format!(
                 "this session runs a different lazy version (protocol {} vs {}); end it with 'lazy kill {}'",
                 ipc::PROTOCOL_VERSION,
                 info.version,
@@ -449,12 +457,12 @@ impl Server {
         }
         self.clients.push(Client {
             id,
-            tx,
+            out,
             cols: info.cols.max(10),
             rows: info.rows.max(4),
-            writer: Writer { truecolor: info.truecolor },
-            prev: None,
             ssh: info.ssh,
+            drag: None,
+            last_click: None,
         });
         self.last_attached = sys::now();
         self.owner = Some(id);
@@ -462,23 +470,14 @@ impl Server {
         self.dirty = true;
     }
 
-    /// Send a message that must arrive (detach, switch, ...). If the client's
-    /// queue is full of frames, hand it to a helper thread instead of
-    /// dropping it.
-    fn send_to(&self, id: ClientId, msg: ServerMsg) {
-        if let Some(c) = self.clients.iter().find(|c| c.id == id) {
-            if let Err(TrySendError::Full(msg)) = c.tx.try_send(msg) {
-                let tx = c.tx.clone();
-                let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
-                    let _ = tx.send(msg);
-                });
-            }
-        }
+    fn client_mut(&mut self, id: ClientId) -> Option<&mut Client> {
+        self.clients.iter_mut().find(|c| c.id == id)
     }
 
-    fn broadcast_raw(&mut self, bytes: &[u8]) {
-        for c in &self.clients {
-            let _ = c.tx.try_send(ServerMsg::Output(bytes.to_vec()));
+    /// Send a client off (detach, switch, ...).
+    fn dismiss(&self, id: ClientId, msg: ServerMsg) {
+        if let Some(c) = self.clients.iter().find(|c| c.id == id) {
+            c.out.finish(msg);
         }
     }
 
@@ -494,7 +493,7 @@ impl Server {
         let target = client.or(self.owner);
         for c in &self.clients {
             if target.is_none() || Some(c.id) == target {
-                let _ = c.tx.try_send(ServerMsg::Output(seq.clone().into_bytes()));
+                c.out.clipboard(seq.clone().into_bytes());
             }
         }
     }
@@ -504,8 +503,8 @@ impl Server {
         if self.clients.is_empty() {
             return;
         }
-        let frame = self.compose();
-        for c in &mut self.clients {
+        let frame = Arc::new(self.compose());
+        for c in &self.clients {
             let target = if c.cols == frame.w && c.rows == frame.h {
                 frame.clone()
             } else {
@@ -520,19 +519,9 @@ impl Server {
                         }
                     }
                 }
-                f
+                Arc::new(f)
             };
-            let mut out = Vec::with_capacity(16 * 1024);
-            c.writer.diff(c.prev.as_ref(), &target, &mut out);
-            match c.tx.try_send(ServerMsg::Output(out)) {
-                Ok(()) => c.prev = Some(target),
-                // Client is slow: skip this frame and redraw fully later.
-                Err(TrySendError::Full(_)) => {
-                    c.prev = None;
-                    self.dirty = true;
-                }
-                Err(TrySendError::Disconnected(_)) => {}
-            }
+            c.out.frame(target);
         }
     }
 
@@ -564,10 +553,10 @@ impl Server {
                 self.quit = true;
                 return;
             }
-            Request::Reload => {
-                self.reload_config();
-                Response::Ok
-            }
+            Request::Reload => match self.reload_config() {
+                Ok(()) => Response::Ok,
+                Err(e) => Response::Error(e),
+            },
             Request::Attach(_) => Response::Error("unexpected attach".into()),
         };
         let _ = ipc::send(&mut s, &resp);
@@ -596,20 +585,17 @@ impl Server {
         Ok(())
     }
 
-    fn reload_config(&mut self) {
-        match Config::load() {
-            Ok(cfg) => {
-                self.res = cfg.resolved();
-                self.cfg = cfg;
-                self.toast("config reloaded ✿");
-            }
-            Err(_) => self.toast("config has errors — run 'lazy config check'"),
-        }
+    /// Re-read the config. A broken one is refused and the old one stays.
+    fn reload_config(&mut self) -> Result<(), String> {
+        let cfg = Config::load().inspect_err(|_| self.toast("config has errors — run 'lazy config check'"))?;
+        self.res = cfg.resolved();
+        self.cfg = cfg;
+        self.toast("config reloaded ✿");
         self.relayout();
-        for c in &mut self.clients {
-            c.prev = None;
+        for c in &self.clients {
+            c.out.redraw();
         }
-        self.dirty = true;
+        Ok(())
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -676,18 +662,22 @@ impl Server {
         changed
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(mut self) {
         for c in &self.clients {
-            let _ = c.tx.try_send(ServerMsg::Exited);
+            c.out.finish(ServerMsg::Exited(self.name.clone()));
         }
         for p in self.panes.values_mut() {
             p.hangup();
         }
-        // Remove the socket while still holding the lock; the lock file
-        // itself stays (see `paths::lock_path`) and unlocks when we exit.
+        // Remove the socket while still holding the lock, then give up the
+        // name. The lock file itself stays (see `paths::lock_path`).
         let _ = fs::remove_file(&self.sock);
-        // Give writer threads a moment to flush the goodbye.
-        std::thread::sleep(Duration::from_millis(50));
+        drop(self.lock);
+        // Let slow terminals hear the goodbye too, within reason.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for c in &self.clients {
+            c.out.wait_done(deadline);
+        }
         eprintln!("[{}] server '{}' exiting", sys::strftime(sys::now(), "%F %T"), self.name);
     }
 
@@ -824,7 +814,7 @@ impl Server {
                     }
                 }
                 TermEvent::ClipboardStore(_, text) => self.copy_to_clipboard(&text, None),
-                TermEvent::Bell => self.broadcast_raw(b"\x07"),
+                TermEvent::Bell => self.clients.iter().for_each(|c| c.out.bell()),
                 _ => {}
             }
         }
@@ -974,7 +964,12 @@ impl Server {
         if matches!(self.mode, Mode::Scroll) {
             self.mode = Mode::Normal;
         }
-        self.drag = None;
+        // Dividers moved, and this pane has nothing left to select.
+        for c in &mut self.clients {
+            if matches!(&c.drag, Some(Drag::Divider(_))) || matches!(&c.drag, Some(Drag::Select(p)) if *p == id) {
+                c.drag = None;
+            }
+        }
         self.relayout();
     }
 
@@ -1242,7 +1237,7 @@ impl Server {
                 self.mode = Mode::Picker(Picker { selected: if sessions.is_empty() { 0 } else { 1 }, sessions });
                 self.mode_client = Some(client);
             }
-            Detach => self.send_to(client, ServerMsg::Detached),
+            Detach => self.dismiss(client, ServerMsg::Detached(self.name.clone())),
             KillSession => {
                 self.mode = Mode::Confirm(Confirm {
                     kind: ConfirmKind::KillSession,
@@ -1257,7 +1252,8 @@ impl Server {
                     p.write(bytes);
                 }
             }
-            ReloadConfig => self.reload_config(),
+            // A problem is shown as a toast.
+            ReloadConfig => drop(self.reload_config()),
             Search => self.open_search(client, true, true),
         }
         self.dirty = true;
@@ -1323,7 +1319,7 @@ impl Server {
                 }
                 let cwd = self.current_cwd();
                 session::create(&text, &self.cfg.general.default_layout, Some(&cwd))?;
-                self.send_to(client, ServerMsg::Switch(text));
+                self.dismiss(client, ServerMsg::Switch(text));
             }
         }
         self.dirty = true;
@@ -1379,7 +1375,7 @@ impl Server {
     }
 
     pub fn switch_client(&mut self, client: ClientId, name: String) {
-        self.send_to(client, ServerMsg::Switch(name));
+        self.dismiss(client, ServerMsg::Switch(name));
     }
 }
 

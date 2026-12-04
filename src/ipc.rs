@@ -59,10 +59,11 @@ pub enum ClientMsg {
 pub enum ServerMsg {
     /// Raw bytes to write to the client terminal.
     Output(Vec<u8>),
-    /// The client should detach cleanly.
-    Detached,
-    /// The session ended (last pane closed or killed).
-    Exited,
+    /// The client should detach cleanly. Carries the session's name, which
+    /// may have changed since attaching (empty from older servers).
+    Detached(String),
+    /// The session ended (last pane closed or killed). Its name, as above.
+    Exited(String),
     /// The client should detach and attach to another session.
     Switch(String),
     /// Something went wrong; message for the user.
@@ -85,8 +86,10 @@ pub fn recv<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
     if len > MAX_FRAME {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
     }
-    let mut body = vec![0u8; len];
-    r.read_exact(&mut body)?;
+    // The extra zero lets a string added at the end of a message later on
+    // read as empty when an older lazy didn't send it.
+    let mut body = vec![0u8; len + 1];
+    r.read_exact(&mut body[..len])?;
     postcard::from_bytes(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
@@ -94,6 +97,28 @@ pub fn recv<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
 mod tests {
     use super::*;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    /// Sessions started by lazy 0.1.0 keep running after an update.
+    #[test]
+    fn talks_to_the_previous_release() {
+        #[derive(Debug, Serialize, Deserialize)]
+        enum Old {
+            Output(Vec<u8>),
+            Detached,
+            Exited,
+        }
+        let mut buf = Vec::new();
+        send(&mut buf, &Old::Detached).unwrap();
+        send(&mut buf, &Old::Exited).unwrap();
+        let mut r = &buf[..];
+        assert!(matches!(recv(&mut r).unwrap(), ServerMsg::Detached(n) if n.is_empty()));
+        assert!(matches!(recv(&mut r).unwrap(), ServerMsg::Exited(n) if n.is_empty()));
+
+        let mut buf = Vec::new();
+        send(&mut buf, &ServerMsg::Detached("work".into())).unwrap();
+        // What 0.1.0 does with it.
+        assert!(matches!(postcard::from_bytes(&buf[4..]).unwrap(), Old::Detached));
+    }
 
     #[test]
     fn roundtrip() {

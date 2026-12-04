@@ -69,8 +69,8 @@ fn install_panic_hook() {
 }
 
 enum Outcome {
-    Detached,
-    Exited,
+    Detached(String),
+    Exited(String),
     Switch(String),
     Lost,
 }
@@ -112,13 +112,13 @@ pub fn attach(name: &str) -> Result<Ending, String> {
     let result = loop {
         match attach_once(&name, &target, truecolor, ssh) {
             Ok(Outcome::Switch(next)) => name = next,
-            Ok(Outcome::Detached) => {
+            Ok(Outcome::Detached(name)) => {
                 break Ok(Ending {
                     message: format!("✿ detached from '{name}' — come back with: lazy {name}"),
                     session_over: false,
                 });
             }
-            Ok(Outcome::Exited) => {
+            Ok(Outcome::Exited(name)) => {
                 break Ok(Ending { message: format!("✿ session '{name}' ended. See you! ✿"), session_over: true });
             }
             Ok(Outcome::Lost) => break Err(format!("lost the connection to session '{name}'")),
@@ -163,6 +163,8 @@ fn attach_once(name: &str, target: &Target, truecolor: bool, ssh: bool) -> Resul
 
     let mut out = io::stdout().lock();
     let _ = out.write_all(b"\x1b[0m\x1b[H\x1b[2J");
+    // The session may have been renamed since; older servers don't say.
+    let current = |now: String| if now.is_empty() { name.to_string() } else { now };
     let outcome = loop {
         match ipc::recv::<ServerMsg>(&mut reader) {
             Ok(ServerMsg::Output(bytes)) => {
@@ -170,8 +172,8 @@ fn attach_once(name: &str, target: &Target, truecolor: bool, ssh: bool) -> Resul
                     break Outcome::Lost;
                 }
             }
-            Ok(ServerMsg::Detached) => break Outcome::Detached,
-            Ok(ServerMsg::Exited) => break Outcome::Exited,
+            Ok(ServerMsg::Detached(now)) => break Outcome::Detached(current(now)),
+            Ok(ServerMsg::Exited(now)) => break Outcome::Exited(current(now)),
             Ok(ServerMsg::Switch(n)) => break Outcome::Switch(n),
             Ok(ServerMsg::Error(e)) => {
                 *target.lock().unwrap() = None;
@@ -179,7 +181,7 @@ fn attach_once(name: &str, target: &Target, truecolor: bool, ssh: bool) -> Resul
             }
             Err(_) => {
                 // The server closes the socket when it exits.
-                break if crate::session::exists(name) { Outcome::Lost } else { Outcome::Exited };
+                break if crate::session::exists(name) { Outcome::Lost } else { Outcome::Exited(name.to_string()) };
             }
         }
     };

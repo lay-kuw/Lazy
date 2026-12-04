@@ -434,9 +434,15 @@ impl App {
                 self.cfg = c;
                 self.res = self.cfg.resolved();
                 self.settings_dirty = false;
-                let n = session::reload_all();
-                let extra = if n > 0 { format!(" · {n} session(s) updated") } else { String::new() };
-                self.flash(format!("saved to {} ✿{extra}", home_short(&path)), false);
+                let (n, failed) = session::reload_all();
+                let mut msg = format!("saved to {} ✿", home_short(&path));
+                if n > 0 {
+                    msg.push_str(&format!(" · {n} session(s) updated"));
+                }
+                if !failed.is_empty() {
+                    msg.push_str(&format!(" · not updated: {}", failed.join(", ")));
+                }
+                self.flash(msg, !failed.is_empty());
             }
             Err(e) => self.flash(e, true),
         }
@@ -894,7 +900,25 @@ impl App {
         f.text(inner.x + 3, y, "Status", normal, inner.right());
         f.text(inner.x + 22, y, st, Style::new(sc, th.menu_bg).bold(), inner.right());
         y += 2;
+        // What saving does, in one place.
         if a.any() {
+            f.text(inner.x, y, &format!("⏎ saves to {rc}. From then on:"), normal.bold(), inner.right());
+            y += 1;
+            for (what, then) in shell::summary(a) {
+                f.text(inner.x + 1, y, what, normal, inner.right());
+                f.text(inner.x + 17, y, then, Style::new(th.accent2, th.menu_bg), inner.right());
+                y += 1;
+            }
+            if let Some(p) = shell::login_file_to_fix(&self.ssh_shell, a) {
+                let warn = Style::new(th.warning, th.menu_bg);
+                let p = home_short(&p);
+                f.text(inner.x, y, &format!("! Login shells skip {rc}. Add this to {p}:"), warn, inner.right());
+                f.text(inner.x + 2, y + 1, shell::BASH_LOGIN_LINE, warn, inner.right());
+                y += 2;
+            }
+            y += 1;
+        }
+        if a.any() && y + 1 < inner.bottom() {
             f.text(inner.x, y, "The snippet (you can also add it by hand):", muted, inner.right());
             y += 1;
             let snip = shell::snippet(&self.ssh_shell, a).unwrap_or_default();
@@ -1385,7 +1409,8 @@ impl App {
                     } else {
                         self.overlay = Overlay::Confirm {
                             message: format!(
-                                "Save the lazy autostart snippet to {rc}? Nothing else in the file is changed."
+                                "Save the Auto Start snippet to {rc}? Nothing else in the file is changed.\n{}",
+                                shell::summary(self.auto).map(|(what, then)| format!("· {what}: {then}")).join("\n")
                             ),
                             action: ConfirmAction::InstallAuto(self.ssh_shell.clone(), self.auto),
                         };

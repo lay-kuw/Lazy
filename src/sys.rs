@@ -414,6 +414,43 @@ pub fn tilde(p: &std::path::Path) -> String {
     s
 }
 
+/// Replace the contents of `path` in one step: after a crash or a full disk
+/// it holds either the old or the new text, never half of it. Keeps the
+/// file's permissions, and follows symlinks (dotfiles often are).
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> io::Result<()> {
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let (target, perms) = match fs::symlink_metadata(path) {
+        Ok(_) => {
+            let target = fs::canonicalize(path)?;
+            // Renaming over a write-protected file would work; don't.
+            let f = fs::OpenOptions::new().write(true).open(&target)?;
+            (target, Some(f.metadata()?.permissions()))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (path.to_path_buf(), None),
+        Err(e) => return Err(e),
+    };
+    let mut name = std::ffi::OsString::from(".");
+    name.push(target.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    name.push(format!(".lazy-{}", std::process::id()));
+    let tmp = target.with_file_name(name);
+    let mode = if perms.is_some() { 0o600 } else { 0o666 };
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+    let done = (|| {
+        f.write_all(data)?;
+        if let Some(p) = perms {
+            f.set_permissions(p)?;
+        }
+        f.sync_all()?;
+        fs::rename(&tmp, &target)
+    })();
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
 /// Open `path` and take an exclusive, non-blocking lock on it. The lock
 /// lasts as long as the returned file is open.
 pub fn try_lock(path: &std::path::Path) -> io::Result<std::fs::File> {

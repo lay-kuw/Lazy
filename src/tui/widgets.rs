@@ -85,6 +85,10 @@ pub fn hint_bar(
     let th = &res.theme;
     let y = f.h.saturating_sub(1);
     f.fill(Rect::new(0, y, f.w, 1), Style::new(th.status_fg, th.status_bg));
+    // A message that doesn't fit next to the hints gets the line to itself
+    // (the next key brings them back).
+    let room: u16 = hints.iter().map(|(k, d)| str_width(k) + str_width(d) + 5).sum();
+    let hints = if message.is_some_and(|(m, _)| room + str_width(m) + 3 > f.w) { &[] } else { hints };
     let mut x = 1;
     let mut hits = Vec::new();
     for (k, d) in hints {
@@ -509,7 +513,7 @@ pub fn status_preview(f: &mut Frame, res: &Resolved, cfg: &Config, r: Rect) {
 pub fn confirm(f: &mut Frame, res: &Resolved, message: &str) -> (Rect, Rect) {
     let th = &res.theme;
     let w = 54.min(f.w.saturating_sub(4));
-    let lines = crate::render::wrap(message, w.saturating_sub(4));
+    let lines: Vec<String> = message.lines().flat_map(|l| crate::render::wrap(l, w.saturating_sub(4))).collect();
     let h = lines.len() as u16 + 5;
     let r = Rect::new(0, 0, f.w, f.h.saturating_sub(1)).centered(w, h);
     let clip = Rect::new(0, 0, f.w, f.h.saturating_sub(1));

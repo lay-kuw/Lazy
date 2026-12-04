@@ -3,7 +3,7 @@
 #
 #   ./uninstall.sh                remove ~/.local/bin/lazy (asks about the rest)
 #   ./uninstall.sh --prefix DIR   the directory lazy was installed into
-#   ./uninstall.sh --yes          answer yes to every question (removes config too)
+#   ./uninstall.sh --yes          answer yes to every question (removes config and logs too)
 
 set -eu
 
@@ -35,13 +35,19 @@ done
 
 BIN="$PREFIX/lazy"
 
+sessions_running() {
+    [ -x "$BIN" ] && "$BIN" ls 2>/dev/null | grep -E 'attached|detached' >/dev/null
+}
+
 # Running sessions keep programs alive; offer to end them first.
-if [ -x "$BIN" ]; then
-    if "$BIN" ls 2>/dev/null | grep -qE 'attached|detached'; then
-        "$BIN" ls
-        if ask "end these sessions now?"; then
-            "$BIN" kill --all || true
-        fi
+KEPT_SESSIONS=0
+if sessions_running; then
+    "$BIN" ls
+    if ask "end these sessions now?"; then
+        "$BIN" kill --all || true
+    fi
+    if sessions_running; then
+        KEPT_SESSIONS=1
     fi
 fi
 
@@ -52,14 +58,45 @@ else
     warn "no lazy binary at $BIN (use --prefix if you installed elsewhere)"
 fi
 
-# Autostart snippets, only between our markers.
+# Print FILE without our snippet. Fails when the markers don't pair up:
+# guessing where the snippet ends could take your own lines with it.
+without_snippet() {
+    LC_ALL=C awk -v b="$BEGIN" -v e="$END" '
+        { l = $0; sub(/[ \t\r]+$/, "", l) }
+        l == b { if (skip) { bad = 1; exit }; skip = 1; next }
+        l == e { if (!skip) { bad = 1; exit }; skip = 0; next }
+        !skip
+        END { exit (bad || skip) }
+    ' "$1"
+}
+
+# Replace the rc file in one step, keeping its permissions. A symlink (into
+# a dotfiles directory, say) stays one.
+clean_rc() {
+    file=$1
+    while [ -L "$file" ]; do
+        link=$(readlink "$file") || return 1
+        case "$link" in /*) file=$link ;; *) file=$(dirname "$file")/$link ;; esac
+    done
+    tmp=$(mktemp "$file.lazy-XXXXXX") || return 1
+    if cp -p "$file" "$tmp" && without_snippet "$file" >"$tmp" && mv -f "$tmp" "$file"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
 for rc in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; do
     [ -f "$rc" ] || continue
-    if grep -qF "$BEGIN" "$rc"; then
-        if ask "remove the lazy autostart snippet from $rc?"; then
-            tmp="$rc.lazy-tmp"
-            awk -v b="$BEGIN" -v e="$END" '$0 == b { skip = 1; next } skip && $0 == e { skip = 0; next } !skip' "$rc" >"$tmp" && cat "$tmp" >"$rc" && rm -f "$tmp"
-            info "cleaned $rc"
+    if LC_ALL=C grep -qF "$BEGIN" "$rc"; then
+        if ! without_snippet "$rc" >/dev/null; then
+            warn "the lazy autostart markers in $rc don't pair up; left it alone, please remove the snippet by hand"
+        elif ask "remove the lazy autostart snippet from $rc?"; then
+            if clean_rc "$rc"; then
+                info "cleaned $rc"
+            else
+                warn "could not change $rc; left it as it was"
+            fi
         fi
     fi
 done
@@ -70,7 +107,9 @@ if [ -d "$CONFIG_DIR" ] && ask "delete your config in $CONFIG_DIR?"; then
     rm -rf "$CONFIG_DIR"
     info "removed $CONFIG_DIR"
 fi
-if [ -d "$STATE_DIR" ]; then
+if [ -d "$STATE_DIR" ] && [ "$KEPT_SESSIONS" = 1 ]; then
+    info "kept the logs in $STATE_DIR (sessions are still running)"
+elif [ -d "$STATE_DIR" ] && ask "delete the logs in $STATE_DIR?"; then
     rm -rf "$STATE_DIR"
     info "removed logs in $STATE_DIR"
 fi

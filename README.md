@@ -66,7 +66,7 @@ It only touches your shell config if you say yes (for example to add `~/.local/b
 | `--from-source` | build with `cargo` |
 | `--yes` | don't ask questions |
 
-To uninstall, run `./uninstall.sh`. It removes the binary and asks before removing your config or the autostart snippet.
+To uninstall, run `./uninstall.sh`. It removes the binary and asks before removing your config, the logs or the autostart snippet.
 
 ## 🍓 How to use
 
@@ -143,6 +143,12 @@ lazy adds a small marked snippet to your rc file after you confirm, or add it yo
 ```sh
 lazy shell-init zsh >> ~/.zshrc            # SSH logins (or bash >> ~/.bashrc, fish >> ~/.config/fish/config.fish)
 lazy shell-init zsh --local >> ~/.zshrc    # SSH and local terminals (--close: leaving closes the window, --no-ssh: local only)
+```
+
+**Using bash?** Login shells (SSH, and every terminal on macOS) read `~/.bash_profile`, `~/.bash_login` or `~/.profile` instead of `~/.bashrc`. If yours doesn't load `~/.bashrc`, the Auto Start screen tells you; add this line to it:
+
+```sh
+[ -f ~/.bashrc ] && . ~/.bashrc
 ```
 
 The snippet only runs in interactive shells with a terminal, never inside lazy itself, so `scp`, `sftp`, `rsync` and `ssh host command` are never affected. Terminals inside editors (VS Code and friends, JetBrains) and tmux are left alone. Skip it once with `LAZY_NO_AUTOSTART=1`. No SSH server changes needed.

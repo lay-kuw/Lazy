@@ -142,13 +142,12 @@ pub fn auto_name() -> String {
 
 /// A free, friendly session name.
 pub fn suggest_name(taken: &[String], names: &[String]) -> String {
-    for n in names {
-        // Case-insensitive: on macOS "alice" and "Alice" share a socket file.
-        if !taken.iter().any(|t| t.to_lowercase() == n.to_lowercase()) && validate_name(n).is_ok() {
-            return n.to_string();
-        }
+    // Case-insensitive: on macOS "alice" and "Alice" share a socket file.
+    let free = |n: &str| !taken.iter().any(|t| t.to_lowercase() == n.to_lowercase());
+    if let Some(n) = names.iter().find(|n| free(n) && validate_name(n).is_ok()) {
+        return n.to_string();
     }
-    (1..).map(|i| format!("lazy-{i}")).find(|n| !taken.contains(n)).unwrap()
+    (1..).map(|i| format!("lazy-{i}")).find(|n| free(n)).unwrap()
 }
 
 /// Start a session server in the background and wait until it listens.
@@ -258,9 +257,12 @@ pub fn rename(old: &str, new: &str) -> Result<(), String> {
     simple(old, Request::Rename(new.to_string()))
 }
 
-/// Ask every running session to re-read the config. Returns how many did.
-pub fn reload_all() -> usize {
-    list().iter().filter(|s| simple(&s.name, Request::Reload).is_ok()).count()
+/// Ask every running session to re-read the config. Returns how many did,
+/// and the names of those that didn't.
+pub fn reload_all() -> (usize, Vec<String>) {
+    let (ok, failed): (Vec<_>, Vec<_>) =
+        list().into_iter().map(|s| s.name).partition(|n| simple(n, Request::Reload).is_ok());
+    (ok.len(), failed)
 }
 
 pub fn kill_cmd(name: Option<&str>, all: bool) -> Result<(), String> {
@@ -324,6 +326,7 @@ mod tests {
         assert_eq!(suggest_name(&["lazy".into()], &names), "Alice");
         let all: Vec<String> = names.clone();
         assert_eq!(suggest_name(&all, &names), "lazy-1");
+        assert_eq!(suggest_name(&["LAZY-1".into()], &[]), "lazy-2");
         for (i, n) in DEFAULT_NAMES[1..].iter().enumerate() {
             assert_eq!(n.as_bytes()[0], b'A' + i as u8, "{n}");
         }

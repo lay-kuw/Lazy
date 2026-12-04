@@ -563,9 +563,12 @@ pub fn edit() -> Result<(), String> {
     match Config::load() {
         Ok(_) => {
             println!("✿ config looks good!");
-            let n = crate::session::reload_all();
+            let (n, failed) = crate::session::reload_all();
             if n > 0 {
                 println!("✿ reloaded {n} running session(s)");
+            }
+            if !failed.is_empty() {
+                return Err(format!("these sessions couldn't reload the config: {}", failed.join(", ")));
             }
             Ok(())
         }
@@ -578,7 +581,11 @@ pub fn edit() -> Result<(), String> {
 /// file is kept as `config.toml.bak`.
 pub fn write_values(values: &[(&str, &str, toml::Value)]) -> Result<PathBuf, String> {
     let path = paths::config_file();
-    let old = fs::read_to_string(&path).unwrap_or_default();
+    let old = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
     let mut text = apply_values(&old, values).map_err(|e| format!("cannot update {}: {e}", path.display()))?;
     if old.trim().is_empty() {
         text = format!("# lazy config — edited by `lazy config`. Full reference: `lazy config default`\n\n{text}");
@@ -591,7 +598,7 @@ pub fn write_values(values: &[(&str, &str, toml::Value)]) -> Result<PathBuf, Str
     if path.exists() {
         let _ = fs::copy(&path, path.with_extension("toml.bak"));
     }
-    fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    crate::sys::write_atomic(&path, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
 }
 

@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ipc::{AttachInfo, ClientMsg, Request, Response, ServerMsg};
 
 /// A private lazy world: its own sockets, config and logs.
@@ -129,6 +129,11 @@ impl Client {
         }
     }
 
+    fn mouse(&mut self, kind: MouseEventKind, column: u16, row: u16) {
+        let m = MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        ipc::send(&mut self.stream, &ClientMsg::Event(Event::Mouse(m))).unwrap();
+    }
+
     fn prefix(&mut self, c: char) {
         self.key(KeyCode::Char('a'), KeyModifiers::CONTROL);
         self.key(KeyCode::Char(c), KeyModifiers::NONE);
@@ -173,7 +178,7 @@ fn detach_and_reattach_keeps_the_shell() {
     a.type_str("echo hello-$((40+2))\r");
     assert!(a.wait_text("hello-42", 10), "shell output never showed up");
     a.prefix('d');
-    assert!(matches!(a.wait_msg(5), Some(ServerMsg::Detached)));
+    assert!(matches!(a.wait_msg(5), Some(ServerMsg::Detached(_))));
 
     // The session (and what was on screen) is still there.
     assert!(w.alive("keep"));
@@ -199,8 +204,8 @@ fn only_the_opener_answers_a_confirmation() {
 
     // A confirms: everyone is told the session ended.
     a.type_str("y");
-    assert!(matches!(a.wait_msg(5), Some(ServerMsg::Exited)));
-    assert!(matches!(b.wait_msg(5), Some(ServerMsg::Exited)));
+    assert!(matches!(a.wait_msg(5), Some(ServerMsg::Exited(_))));
+    assert!(matches!(b.wait_msg(5), Some(ServerMsg::Exited(_))));
     std::thread::sleep(Duration::from_millis(200));
     assert!(!w.alive("both"));
 }
@@ -269,4 +274,118 @@ fn renaming_to_a_name_too_long_for_a_socket_is_refused() {
     assert!(!w.sock(&long).exists());
     let out = String::from_utf8_lossy(&w.run(&["ls"]).stdout).to_string();
     assert!(out.contains('s'), "{out}");
+}
+
+#[test]
+fn closing_the_last_pane_ends_the_session_cleanly() {
+    let w = World::new("last");
+    for (name, by_key) in [("key", true), ("exit", false)] {
+        assert!(w.run(&["new", name, "-d"]).status.success());
+        let mut a = Client::attach(&w, name);
+        assert!(a.wait_text("$", 10));
+        // Typed at human speed, so the server has a frame due right after.
+        std::thread::sleep(Duration::from_millis(300));
+        if by_key {
+            a.key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+            std::thread::sleep(Duration::from_millis(100));
+            a.key(KeyCode::Char('x'), KeyModifiers::NONE);
+        } else {
+            a.type_str("exit\r");
+        }
+        let m = a.wait_msg(5);
+        assert!(matches!(m, Some(ServerMsg::Exited(_))), "{name}: {m:?}");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!w.sock(name).exists(), "{name}: the socket was left behind");
+    }
+}
+
+#[test]
+fn detaching_after_a_rename_tells_the_new_name() {
+    let w = World::new("renamed");
+    assert!(w.run(&["new", "before", "-d"]).status.success());
+    let mut a = Client::attach(&w, "before");
+    assert!(a.wait_text("$", 10));
+    assert!(w.run(&["rename", "before", "after"]).status.success());
+    a.prefix('d');
+    let m = a.wait_msg(5);
+    assert!(matches!(&m, Some(ServerMsg::Detached(n)) if n == "after"), "{m:?}");
+}
+
+#[test]
+fn slow_terminals_still_hear_the_goodbye() {
+    let w = World::new("slow");
+    for kill in [false, true] {
+        assert!(w.run(&["new", "s", "-d"]).status.success());
+        // Attached, but not reading anything.
+        let mut slow = UnixStream::connect(w.sock("s")).unwrap();
+        let info = AttachInfo { version: ipc::PROTOCOL_VERSION, cols: 200, rows: 60, truecolor: true, ssh: true };
+        ipc::send(&mut slow, &Request::Attach(info)).unwrap();
+        let mut key = |code, mods| {
+            ipc::send(&mut slow, &ClientMsg::Event(Event::Key(KeyEvent::new(code, mods)))).unwrap();
+        };
+        let cmd = "i=0; while :; do i=$((i+1)); echo $i-$i-$i-$i-$i-$i-$i-$i-$i-$i-$i-$i-$i-$i-$i-$i; done\r";
+        for c in cmd.chars() {
+            key(if c == '\r' { KeyCode::Enter } else { KeyCode::Char(c) }, KeyModifiers::NONE);
+        }
+        std::thread::sleep(Duration::from_secs(6));
+        if kill {
+            assert!(w.run(&["kill", "s"]).status.success());
+        } else {
+            key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+            key(KeyCode::Char('d'), KeyModifiers::NONE);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+
+        // Only what was already on its way comes before the goodbye.
+        slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut frames = 0;
+        let last = loop {
+            match ipc::recv::<ServerMsg>(&mut slow) {
+                Ok(ServerMsg::Output(_)) => frames += 1,
+                other => break other,
+            }
+        };
+        match last {
+            Ok(ServerMsg::Exited(_)) if kill => {}
+            Ok(ServerMsg::Detached(_)) if !kill => {}
+            other => panic!("kill={kill}: {other:?} after {frames} frames"),
+        }
+        assert!(frames < 400, "{frames} old frames came first");
+        let _ = w.run(&["kill", "s"]);
+    }
+}
+
+#[test]
+fn one_terminal_cannot_finish_anothers_drag() {
+    let w = World::new("drag");
+    assert!(w.run(&["new", "m", "-d"]).status.success());
+    let mut a = Client::attach(&w, "m");
+    let mut b = Client::attach(&w, "m");
+    a.type_str("echo some-text-to-select\r");
+    assert!(a.wait_text("some-text-to-select", 10));
+    std::thread::sleep(Duration::from_millis(300));
+
+    let left = MouseButton::Left;
+    a.mouse(MouseEventKind::Down(left), 2, 2);
+    a.mouse(MouseEventKind::Drag(left), 15, 2);
+    std::thread::sleep(Duration::from_millis(200));
+    b.mouse(MouseEventKind::Up(left), 15, 2);
+    assert!(!b.wait_text("\x1b]52;c;", 1), "B copied what A was selecting");
+    a.mouse(MouseEventKind::Up(left), 15, 2);
+    assert!(a.wait_text("\x1b]52;c;", 5), "A's selection was lost");
+}
+
+#[test]
+fn a_refused_reload_is_reported() {
+    let w = World::new("reload");
+    assert!(w.run(&["new", "r", "-d"]).status.success());
+    let reload = || {
+        let mut s = UnixStream::connect(w.sock("r")).unwrap();
+        ipc::send(&mut s, &Request::Reload).unwrap();
+        ipc::recv::<Response>(&mut s).unwrap()
+    };
+    assert!(matches!(reload(), Response::Ok));
+    std::fs::write(w.root.join("config.toml"), "[theme]\nname = \"nope\"\n").unwrap();
+    assert!(matches!(reload(), Response::Error(_)));
+    assert!(w.alive("r"));
 }

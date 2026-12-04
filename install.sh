@@ -154,6 +154,8 @@ fi
 
 # ─── install ─────────────────────────────────────────────────────────────
 mkdir -p "$PREFIX" || die "cannot create $PREFIX"
+# Absolute, since it may end up in an rc file.
+PREFIX=$(CDPATH='' cd -- "$PREFIX" && pwd) || die "cannot open $PREFIX"
 [ -w "$PREFIX" ] || die "$PREFIX is not writable (pick another with --prefix)"
 chmod 755 "$TMP/$BIN"
 mv -f "$TMP/$BIN" "$PREFIX/$BIN"
@@ -167,12 +169,18 @@ case ":$PATH:" in
 esac
 
 if [ "$on_path" = 0 ]; then
+    # Quoted for the rc file, so spaces and the like survive.
+    sh_line="export PATH=\"$(printf '%s' "$PREFIX" | sed 's/[\\"$`]/\\&/g'):\$PATH\""
+    case "$PREFIX" in
+    *[!A-Za-z0-9_./-]*) fish_line="fish_add_path '$(printf '%s' "$PREFIX" | sed "s/[\\\\']/\\\\&/g")'" ;;
+    *) fish_line="fish_add_path $PREFIX" ;;
+    esac
     shell_name=$(basename "${SHELL:-sh}")
     case "$shell_name" in
-    zsh) rc="${ZDOTDIR:-$HOME}/.zshrc"; line="export PATH=\"$PREFIX:\$PATH\"" ;;
-    bash) rc="$HOME/.bashrc"; line="export PATH=\"$PREFIX:\$PATH\"" ;;
-    fish) rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; line="fish_add_path $PREFIX" ;;
-    *) rc="$HOME/.profile"; line="export PATH=\"$PREFIX:\$PATH\"" ;;
+    zsh) rc="${ZDOTDIR:-$HOME}/.zshrc"; line=$sh_line ;;
+    bash) rc="$HOME/.bashrc"; line=$sh_line ;;
+    fish) rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; line=$fish_line ;;
+    *) rc="$HOME/.profile"; line=$sh_line ;;
     esac
     if [ -f "$rc" ] && grep -qxF "$line" "$rc"; then
         # Already in the rc file, just not in this shell (e.g. ssh host cmd).
